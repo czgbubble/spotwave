@@ -85,6 +85,167 @@ export async function importSpotifyLink(rawInput) {
 }
 
 /**
+ * Parse an Exportify (or generic Spotify) CSV file locally in the browser.
+ * Supports Liked Songs and unlimited track counts (100s–1000s of tracks).
+ */
+export function parseExportifyCsv(csvText, fileName = 'Spotify 歌单.csv') {
+  const cleaned = String(csvText || '').replace(/^\uFEFF/, '');
+  const rows = parseCsvRows(cleaned);
+  if (rows.length < 2) {
+    throw new Error('CSV 文件内容为空或格式不正确');
+  }
+
+  const headers = rows[0].map((h) => h.trim().toLowerCase());
+  const findCol = (candidates) => {
+    for (const c of candidates) {
+      const idx = headers.indexOf(c);
+      if (idx >= 0) return idx;
+    }
+    for (const c of candidates) {
+      const idx = headers.findIndex((h) => h.includes(c));
+      if (idx >= 0) return idx;
+    }
+    return -1;
+  };
+
+  const titleCol = findCol(['track name', 'song name', 'title', 'name', 'song', 'track']);
+  const artistCol = findCol(['artist name(s)', 'artist names', 'artist name', 'artists', 'artist']);
+  const uriCol = findCol(['track uri', 'spotify uri', 'uri', 'track id', 'id']);
+  const durCol = findCol(['duration (ms)', 'track duration (ms)', 'duration_ms', 'duration']);
+  const explicitCol = findCol(['explicit']);
+  const imageCol = findCol(['album image url', 'cover url', 'image url', 'artwork']);
+
+  if (titleCol < 0) {
+    throw new Error('未能识别 CSV 表头，请确认是从 Exportify 导出的歌单 CSV 文件');
+  }
+
+  const tracks = [];
+  let firstCover = '';
+
+  for (let i = 1; i < rows.length; i++) {
+    const cols = rows[i];
+    if (!cols || !cols.length) continue;
+    const title = (cols[titleCol] || '').trim();
+    if (!title) continue;
+
+    const rawArtist = artistCol >= 0 ? (cols[artistCol] || '').trim() : '';
+    const artist = rawArtist
+      .split(/\s*;\s*/)
+      .filter(Boolean)
+      .join(', ');
+
+    const rawUri = uriCol >= 0 ? (cols[uriCol] || '').trim() : '';
+    const idMatch = rawUri.match(/track:([A-Za-z0-9]{22})/) || rawUri.match(/^([A-Za-z0-9]{22})$/);
+    const id = idMatch ? idMatch[1] : `csv_${i}_${hashSimple(`${title}::${artist}`)}`;
+    const uri = idMatch ? `spotify:track:${idMatch[1]}` : rawUri;
+
+    let durationMs = 0;
+    if (durCol >= 0 && cols[durCol]) {
+      const rawDur = cols[durCol].trim();
+      if (/^\d+:\d{2}$/.test(rawDur)) {
+        const [m, s] = rawDur.split(':').map(Number);
+        durationMs = (m * 60 + s) * 1000;
+      } else {
+        const num = Number(rawDur);
+        if (Number.isFinite(num) && num > 0) {
+          durationMs = num < 10000 ? num * 1000 : num;
+        }
+      }
+    }
+
+    const explicit = explicitCol >= 0 && /^true|1|yes$/i.test((cols[explicitCol] || '').trim());
+    const cover = imageCol >= 0 ? (cols[imageCol] || '').trim() : '';
+    if (cover && !firstCover) firstCover = cover;
+
+    const track = {
+      id,
+      uri,
+      title,
+      artist,
+      durationMs,
+      explicit,
+    };
+    if (cover) track.cover = cover;
+    tracks.push(track);
+  }
+
+  if (!tracks.length) {
+    throw new Error('CSV 文件中没有找到有效的歌曲记录');
+  }
+
+  const baseName = fileName.replace(/\.csv$/i, '').replace(/_/g, ' ').trim() || 'CSV 歌单';
+  const friendlyName = /^liked\s*songs?$/i.test(baseName) ? '已点赞的歌曲 (Liked Songs)' : baseName;
+
+  return {
+    id: `csv_${hashSimple(`${friendlyName}_${tracks.length}_${tracks[0].id}`)}`,
+    type: 'csv',
+    name: friendlyName,
+    subtitle: 'Exportify CSV 导入',
+    cover: firstCover,
+    sourceUrl: '',
+    trackCount: tracks.length,
+    maybeTruncated: false,
+    tracks,
+  };
+}
+
+function parseCsvRows(text) {
+  const rows = [];
+  let row = [];
+  let field = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(field);
+      field = '';
+    } else if (ch === '\r') {
+      if (text[i + 1] === '\n') i++;
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = '';
+    } else if (ch === '\n') {
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = '';
+    } else {
+      field += ch;
+    }
+  }
+
+  if (field.length > 0 || row.length > 0) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows;
+}
+
+function hashSimple(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
+/**
  * Resolve free full-length audio stream for a Spotify track.
  */
 export async function resolveTrackAudio(track, options = {}) {

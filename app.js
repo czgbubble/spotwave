@@ -4,12 +4,15 @@ import {
   loadSettings,
   saveSettings,
   importSpotifyLink,
+  parseExportifyCsv,
   fetchTrackLyrics,
+  fetchTrackArtwork,
 } from './spotify-client.js';
 import { SpotWaveAudioEngine } from './audio-engine.js';
 
 const PLAYLISTS_STORAGE_KEY = 'spotwave_playlists_v1';
 const ACTIVE_PLAYLIST_KEY = 'spotwave_active_playlist_v1';
+const RENDER_PAGE_SIZE = 120;
 
 const audioEl = document.getElementById('audio-engine');
 const engine = new SpotWaveAudioEngine(audioEl);
@@ -18,6 +21,7 @@ const state = {
   playlists: loadSavedPlaylists(),
   activePlaylistId: localStorage.getItem(ACTIVE_PLAYLIST_KEY) || '',
   filterQuery: '',
+  renderLimit: RENDER_PAGE_SIZE,
   isSeeking: false,
   showingLyrics: false,
   currentLyrics: null, // { trackId, synced, lines }
@@ -30,10 +34,13 @@ const els = {
   settingsBtn: document.getElementById('btn-open-settings'),
   currentSourceLabel: document.getElementById('current-source-label'),
 
+  importSection: document.querySelector('.import-section'),
   importForm: document.getElementById('import-form'),
   urlInput: document.getElementById('spotify-url-input'),
   pasteBtn: document.getElementById('btn-paste-url'),
   importSubmitBtn: document.getElementById('btn-import-submit'),
+  csvFileInput: document.getElementById('csv-file-input'),
+  importCsvBtn: document.getElementById('btn-import-csv'),
   importError: document.getElementById('import-error'),
   sampleChips: document.getElementById('sample-chips'),
 
@@ -271,6 +278,7 @@ async function handleImport(rawUrl) {
 
     state.activePlaylistId = playlist.id;
     state.filterQuery = '';
+    state.renderLimit = RENDER_PAGE_SIZE;
     els.trackFilterInput.value = '';
     savePlaylists();
 
@@ -282,6 +290,70 @@ async function handleImport(rawUrl) {
     showImportError(err?.message || '歌单导入失败，请检查链接是否为公开歌单');
   } finally {
     setImportLoading(false);
+  }
+}
+
+async function handleImportCsvFiles(fileList) {
+  showImportError('');
+  const files = Array.from(fileList || []).filter((f) => f && f.size > 0);
+  if (!files.length) return;
+
+  let importedCount = 0;
+  let lastPlaylist = null;
+  let totalTracks = 0;
+
+  for (const file of files) {
+    try {
+      const text = await file.text();
+      const playlist = parseExportifyCsv(text, file.name);
+      playlist.importedAt = Date.now();
+
+      const existingIdx = state.playlists.findIndex((p) => p.id === playlist.id);
+      if (existingIdx >= 0) {
+        state.playlists[existingIdx] = playlist;
+      } else {
+        state.playlists.unshift(playlist);
+      }
+
+      lastPlaylist = playlist;
+      importedCount++;
+      totalTracks += playlist.tracks.length;
+
+      // Lazily fetch cover art from first track if CSV has no artwork column
+      if (!playlist.cover && playlist.tracks[0]) {
+        fetchTrackArtwork(playlist.tracks[0])
+          .then((art) => {
+            if (!art) return;
+            playlist.cover = art;
+            savePlaylists();
+            renderSavedPlaylists();
+            if (getActivePlaylist()?.id === playlist.id) {
+              renderActivePlaylist();
+            }
+          })
+          .catch(() => {});
+      }
+    } catch (err) {
+      showImportError(`解析 ${file.name} 失败：${err?.message || '格式不支持'}`);
+    }
+  }
+
+  if (lastPlaylist) {
+    state.activePlaylistId = lastPlaylist.id;
+    state.filterQuery = '';
+    state.renderLimit = RENDER_PAGE_SIZE;
+    els.trackFilterInput.value = '';
+    savePlaylists();
+
+    engine.loadPlaylist(lastPlaylist, { autoPlay: false });
+    renderSavedPlaylists();
+    renderActivePlaylist();
+
+    if (importedCount === 1) {
+      showToast(`已导入《${lastPlaylist.name}》（共 ${lastPlaylist.tracks.length} 首）`);
+    } else {
+      showToast(`已导入 ${importedCount} 个 CSV 歌单（共 ${totalTracks} 首）`);
+    }
   }
 }
 
@@ -310,6 +382,7 @@ function renderSavedPlaylists() {
     btn.addEventListener('click', () => {
       state.activePlaylistId = pl.id;
       state.filterQuery = '';
+      state.renderLimit = RENDER_PAGE_SIZE;
       els.trackFilterInput.value = '';
       savePlaylists();
       if (engine.playlist?.id !== pl.id) {
@@ -336,10 +409,11 @@ function renderActivePlaylist() {
   const coverSrc = pl.cover || './icons/icon-512.png';
   els.playlistCover.src = coverSrc;
   els.playlistAmbient.style.backgroundImage = `url("${coverSrc}")`;
-  els.playlistTypeTag.textContent = (pl.type || 'playlist').toUpperCase();
+  els.playlistTypeTag.textContent = pl.type === 'csv' ? 'EXPORTIFY CSV' : (pl.type || 'playlist').toUpperCase();
   els.playlistTitle.textContent = pl.name;
   els.playlistSubtitle.textContent = [pl.subtitle, `${pl.tracks.length} 首曲目`].filter(Boolean).join(' · ');
   els.playlistTruncatedNote.classList.toggle('hidden', !pl.maybeTruncated);
+  els.refreshPlaylistBtn.classList.toggle('hidden', !pl.sourceUrl);
 
   renderTrackList(pl);
 }
@@ -364,7 +438,11 @@ function renderTrackList(pl) {
   const activeTrackIdx = curPlMatches ? engine.currentTrackIndex : -1;
   const playing = engine.isPlaying;
 
-  for (const { track, origIdx } of filtered) {
+  const limit = q ? Math.max(state.renderLimit, 200) : state.renderLimit;
+  const visibleItems = filtered.slice(0, limit);
+  const frag = document.createDocumentFragment();
+
+  for (const { track, origIdx } of visibleItems) {
     const isActive = origIdx === activeTrackIdx;
     const cached = engine.getCachedResolution(track);
     const activeCand = cached ? cached.candidates[cached.activeCandidateIdx] || cached.best : null;
@@ -419,8 +497,26 @@ function renderTrackList(pl) {
       openSourceModalForTrack(track, origIdx);
     });
 
-    els.trackList.appendChild(row);
+    frag.appendChild(row);
   }
+
+  if (filtered.length > visibleItems.length) {
+    const remaining = filtered.length - visibleItems.length;
+    const moreWrap = document.createElement('div');
+    moreWrap.className = 'load-more-wrap';
+    const moreBtn = document.createElement('button');
+    moreBtn.type = 'button';
+    moreBtn.className = 'load-more-btn';
+    moreBtn.textContent = `显示更多曲目（还有 ${remaining} 首）`;
+    moreBtn.addEventListener('click', () => {
+      state.renderLimit += 150;
+      renderTrackList(pl);
+    });
+    moreWrap.appendChild(moreBtn);
+    frag.appendChild(moreWrap);
+  }
+
+  els.trackList.appendChild(frag);
 }
 
 /* =========================================================================
@@ -693,6 +789,36 @@ function bindUIEvents() {
       showToast('请在输入框长按粘贴链接');
     }
   });
+
+  // Exportify CSV import (button + drag & drop)
+  els.importCsvBtn.addEventListener('click', () => {
+    els.csvFileInput.value = '';
+    els.csvFileInput.click();
+  });
+
+  els.csvFileInput.addEventListener('change', (e) => {
+    if (e.target.files?.length) {
+      handleImportCsvFiles(e.target.files);
+    }
+  });
+
+  if (els.importSection) {
+    els.importSection.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      els.importSection.classList.add('drag-over');
+    });
+    els.importSection.addEventListener('dragleave', () => {
+      els.importSection.classList.remove('drag-over');
+    });
+    els.importSection.addEventListener('drop', (e) => {
+      e.preventDefault();
+      els.importSection.classList.remove('drag-over');
+      const files = Array.from(e.dataTransfer?.files || []).filter((f) => /\.csv$/i.test(f.name) || f.type.includes('csv'));
+      if (files.length) {
+        handleImportCsvFiles(files);
+      }
+    });
+  }
 
   // Playlist actions
   els.playAllBtn.addEventListener('click', () => {

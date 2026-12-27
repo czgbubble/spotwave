@@ -85,6 +85,21 @@
           </div>
         </div>
 
+        <div class="csv-import-row">
+          <input id="csv-file-input" type="file" accept=".csv,text/csv,text/plain" multiple hidden />
+          <button id="btn-import-csv" class="btn-csv-import" type="button">
+            <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="17 8 12 3 7 8" />
+              <line x1="12" y1="3" x2="12" y2="15" />
+            </svg>
+            <span>导入 CSV 文件（已点赞歌曲 / 超 100 首不限数量）</span>
+          </button>
+          <a class="csv-exportify-link" href="https://exportify.net/" target="_blank" rel="noopener noreferrer">
+            去 Exportify 免费导出 ↗
+          </a>
+        </div>
+
         <div id="import-error" class="inline-alert hidden" role="alert"></div>
       </section>
 
@@ -143,7 +158,7 @@
             </div>
           </div>
           <p id="playlist-truncated-note" class="truncated-note hidden">
-            注：Spotify 公开页单次最多返回前 100 首曲目。
+            注：公开链接单次最多读取前 100 首；如需完整导入超长歌单或「已点赞歌曲」，可用上方「导入 CSV 文件」。
           </p>
         </div>
 
@@ -170,8 +185,8 @@
             <div class="empty-step">
               <span class="step-num">01</span>
               <div>
-                <h3>复制 Spotify 公开歌单链接</h3>
-                <p>在 Spotify App 或网页版点击「分享 → 复制链接」，确认歌单已设为公开。</p>
+                <h3>粘链接或导入 Exportify CSV</h3>
+                <p>公开歌单直接粘贴分享链接；「已点赞歌曲」或超 100 首大歌单可先在 Exportify 免费导出 CSV 再点上方导入。</p>
               </div>
             </div>
             <div class="empty-step">
