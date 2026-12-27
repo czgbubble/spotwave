@@ -50,7 +50,7 @@ export default {
           {
             ok: true,
             service: 'spotwave-worker',
-            version: '2.1.0',
+            version: '2.1.1',
             whitelist: Array.from(ALLOWED_ORIGINS),
             sources: ['netease', 'kuwo', 'kugou', 'jiosaavn', 'soundcloud', 'audius'],
             ts: Date.now(),
@@ -380,6 +380,10 @@ async function fetchSpotifyPublic(rawUrl) {
 const NO_VOCAL_WORDS = [
   'karaoke',
   'instrumental',
+  'inst',
+  'off vocal',
+  'offvocal',
+  'カラオケ',
   'ktv',
   'ktv版',
   '伴奏',
@@ -419,6 +423,8 @@ const STRONG_VARIANT_WORDS = [
   'tribute',
   'made famous by',
   'in the style of',
+  '歌ってみた',
+  '弾いてみた',
   'dj版',
   '翻唱',
   '翻自',
@@ -719,21 +725,21 @@ function minFullTrackBytes(candDurSec, targetDurSec) {
 }
 
 async function resolveMetingNeteaseUrl(songId, minBytes) {
-  for (const base of METING_NETEASE_MIRRORS) {
-    try {
+  const attempts = await Promise.allSettled(
+    METING_NETEASE_MIRRORS.map(async (base, idx) => {
       const r302 = await fetch(
         `${base}?server=netease&type=url&id=${encodeURIComponent(songId)}`,
         {
           redirect: 'manual',
           headers: { 'User-Agent': DESKTOP_UA },
-          signal: AbortSignal.timeout(4200),
+          signal: AbortSignal.timeout(5200),
         }
       );
       let loc = r302.headers.get('location') || '';
       if (!loc && r302.ok && String(r302.headers.get('content-type') || '').startsWith('audio/')) {
         loc = r302.url;
       }
-      if (!loc || !/^https?:\/\//i.test(loc)) continue;
+      if (!loc || !/^https?:\/\//i.test(loc)) return null;
 
       const httpsUrl = loc.replace(/^http:\/\//i, 'https://');
       const head = await fetch(httpsUrl, {
@@ -742,14 +748,18 @@ async function resolveMetingNeteaseUrl(songId, minBytes) {
         signal: AbortSignal.timeout(3000),
       });
       const len = Number(head.headers.get('Content-Length') || 0);
-      if (!head.ok || (len > 0 && len < minBytes)) continue;
+      if (!head.ok || (len > 0 && len < minBytes)) return null;
 
-      return { url: httpsUrl, bytes: len };
-    } catch {
-      // Try next Meting mirror
-    }
-  }
-  return null;
+      return { url: httpsUrl, bytes: len, priority: idx };
+    })
+  );
+
+  const valid = attempts
+    .filter((r) => r.status === 'fulfilled' && r.value?.url)
+    .map((r) => r.value)
+    .sort((a, b) => (b.bytes - a.bytes) || (a.priority - b.priority));
+
+  return valid[0] || null;
 }
 
 /* --- Source 1: NetEase Official Catalog (CloudSearch + Meting 320k MP3) --- */
