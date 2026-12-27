@@ -34,6 +34,8 @@ export class SpotWaveAudioEngine extends EventTarget {
     this.statusText = '';
     this.errorRetryCount = 0;
     this.playRequestSeq = 0;
+    this.hls = null;
+    this.activeStreamUrl = '';
 
     // Sleep timer state
     this.sleepTimerId = null;
@@ -250,10 +252,30 @@ export class SpotWaveAudioEngine extends EventTarget {
     this._enrichArtwork(track);
   }
 
+  _destroyHls() {
+    if (this.hls) {
+      try {
+        this.hls.destroy();
+      } catch {
+        // ignore
+      }
+      this.hls = null;
+    }
+  }
+
+  _isHlsUrl(url) {
+    return /\.m3u8?(\?|$)/i.test(String(url || ''));
+  }
+
   _startAudioUrl(streamUrl, track) {
-    try {
-      this.audio.src = streamUrl;
-      this.audio.load();
+    this._destroyHls();
+    this.activeStreamUrl = streamUrl;
+    const isHls = this._isHlsUrl(streamUrl);
+    const canNativeHls =
+      Boolean(this.audio.canPlayType('application/vnd.apple.mpegurl')) ||
+      Boolean(this.audio.canPlayType('application/x-mpegURL'));
+
+    const triggerPlay = () => {
       const playPromise = this.audio.play();
       if (playPromise && typeof playPromise.catch === 'function') {
         playPromise.catch((err) => {
@@ -266,6 +288,29 @@ export class SpotWaveAudioEngine extends EventTarget {
           }
         });
       }
+    };
+
+    try {
+      if (isHls && !canNativeHls && typeof window !== 'undefined' && window.Hls && window.Hls.isSupported()) {
+        const hls = new window.Hls({ enableWorker: true, lowLatencyMode: false });
+        this.hls = hls;
+        hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+          if (this.hls === hls && track === this.currentTrack) triggerPlay();
+        });
+        hls.on(window.Hls.Events.ERROR, (_ev, data) => {
+          if (data?.fatal && this.hls === hls && track === this.currentTrack) {
+            this._destroyHls();
+            this._handlePlaybackFailure(track);
+          }
+        });
+        hls.loadSource(streamUrl);
+        hls.attachMedia(this.audio);
+        return;
+      }
+
+      this.audio.src = streamUrl;
+      this.audio.load();
+      triggerPlay();
     } catch {
       this._handlePlaybackFailure(track);
     }

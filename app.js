@@ -697,7 +697,7 @@ async function searchSourcesForModal(sourceId, allCandidates) {
   }
 
   els.sourceCandidatesList.innerHTML = '';
-  const activeUrl = audioEl.src;
+  const activeUrl = engine.activeStreamUrl || audioEl.src;
 
   for (const cand of res.candidates) {
     const btn = document.createElement('button');

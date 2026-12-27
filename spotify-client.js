@@ -9,14 +9,11 @@ const SETTINGS_KEY = 'spotwave_settings_v2';
 export const WORKER_BASE_URL = 'https://black-dream-3d8e.lanyan6459.workers.dev';
 
 export const SOURCE_OPTIONS = [
-  { id: 'auto', label: '自动优选（推荐）', desc: '按匹配度在多免费音源中自动切换' },
-  { id: 'gd-netease', label: '网易云 · GD', desc: '华语 / 日语 / 欧美综合曲库' },
-  { id: 'jiosaavn', label: 'JioSaavn', desc: '320k M4A 直链，欧美流行快且稳' },
-  { id: 'gd-joox', label: 'JOOX · GD', desc: '港台 / 日韩 / 欧美曲库' },
-  { id: 'gd-kuwo', label: '酷我 · GD', desc: '华语 / 经典流行补充源' },
-  { id: 'gd-ytmusic', label: 'YT Music · GD', desc: 'YouTube Music 全球曲库' },
-  { id: 'invidious', label: 'YouTube 音频 (Invidious)', desc: '公共实例提取 M4A 音轨' },
-  { id: 'audius', label: 'Audius 开放源', desc: '独立音乐 / 电音 / Remix 直链' },
+  { id: 'auto', label: '自动优选（推荐）', desc: '4 大直连音源并发匹配最佳全曲' },
+  { id: 'soundcloud', label: 'SoundCloud', desc: '全球 / 日语 / 华语全曲（HLS / MP3）' },
+  { id: 'jiosaavn', label: 'JioSaavn', desc: '320k / 160k M4A 官方直链' },
+  { id: 'kuwo', label: '酷我直连', desc: '华语 / 流行完整 MP3（自动过滤试听）' },
+  { id: 'audius', label: 'Audius', desc: '320k MP3 独立与电音曲库' },
 ];
 
 export const SAMPLE_PLAYLISTS = [
