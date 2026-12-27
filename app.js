@@ -3,7 +3,6 @@ import {
   SAMPLE_PLAYLISTS,
   loadSettings,
   saveSettings,
-  testWorkerHealth,
   importSpotifyLink,
   fetchTrackLyrics,
 } from './spotify-client.js';
@@ -28,10 +27,8 @@ const state = {
 
 // DOM references
 const els = {
-  workerPill: document.getElementById('btn-open-settings'),
-  workerDot: document.getElementById('worker-status-dot'),
-  workerLabel: document.getElementById('worker-status-label'),
-  workerHintBtn: document.getElementById('btn-worker-hint'),
+  settingsBtn: document.getElementById('btn-open-settings'),
+  currentSourceLabel: document.getElementById('current-source-label'),
 
   importForm: document.getElementById('import-form'),
   urlInput: document.getElementById('spotify-url-input'),
@@ -104,11 +101,7 @@ const els = {
   openSpotifyExtBtn: document.getElementById('btn-open-spotify-ext'),
 
   settingsModal: document.getElementById('settings-modal'),
-  workerUrlInput: document.getElementById('worker-url-input'),
-  testWorkerBtn: document.getElementById('btn-test-worker'),
-  workerTestResult: document.getElementById('worker-test-result'),
   preferredSourceSelect: document.getElementById('preferred-source-select'),
-  copyWorkerCodeBtn: document.getElementById('btn-copy-worker-code'),
 
   sourceModal: document.getElementById('source-modal'),
   sourceModalTrack: document.getElementById('source-modal-track'),
@@ -203,7 +196,6 @@ function init() {
   }
   renderSavedPlaylists();
   renderActivePlaylist();
-  refreshWorkerStatusQuietly();
 
   // Support deep-linking via ?playlist=<spotify_url>
   const urlParams = new URLSearchParams(window.location.search);
@@ -236,46 +228,20 @@ function renderSampleChips() {
 
 function initSettingsUI() {
   const settings = loadSettings();
-  els.workerUrlInput.value = settings.workerUrl;
   els.preferredSourceSelect.innerHTML = '';
+  let activeLabel = '自动优选';
   for (const opt of SOURCE_OPTIONS) {
     const el = document.createElement('option');
     el.value = opt.id;
     el.textContent = `${opt.label} — ${opt.desc}`;
-    if (opt.id === settings.preferredSource) el.selected = true;
+    if (opt.id === settings.preferredSource) {
+      el.selected = true;
+      activeLabel = opt.label.replace('（推荐）', '');
+    }
     els.preferredSourceSelect.appendChild(el);
   }
-  updateWorkerBadge(Boolean(settings.workerUrl), null);
-}
-
-function updateWorkerBadge(configured, latencyMs) {
-  if (!configured) {
-    els.workerDot.className = 'status-dot dot-warn';
-    els.workerLabel.textContent = '配置 Worker';
-    els.workerHintBtn.classList.remove('hidden');
-    return;
-  }
-  els.workerHintBtn.classList.add('hidden');
-  if (latencyMs === false) {
-    els.workerDot.className = 'status-dot dot-warn';
-    els.workerLabel.textContent = 'Worker 异常';
-  } else if (typeof latencyMs === 'number') {
-    els.workerDot.className = 'status-dot dot-ok';
-    els.workerLabel.textContent = `Worker · ${latencyMs}ms`;
-  } else {
-    els.workerDot.className = 'status-dot dot-ok';
-    els.workerLabel.textContent = 'Worker 已配置';
-  }
-}
-
-async function refreshWorkerStatusQuietly() {
-  const { workerUrl } = loadSettings();
-  if (!workerUrl) return;
-  try {
-    const res = await testWorkerHealth(workerUrl);
-    updateWorkerBadge(true, res.latencyMs);
-  } catch {
-    updateWorkerBadge(true, false);
+  if (els.currentSourceLabel) {
+    els.currentSourceLabel.textContent = activeLabel;
   }
 }
 
@@ -630,7 +596,7 @@ async function searchSourcesForModal(sourceId, allCandidates) {
 
   if (!res || !res.candidates?.length) {
     els.sourceCandidatesList.innerHTML =
-      '<p class="field-hint err">当前音源未返回匹配结果，请尝试点击上方其他音源标签，或在设置中配置 Cloudflare Worker。</p>';
+      '<p class="field-hint err">当前音源未返回匹配结果，请尝试点击上方其他音源标签。</p>';
     return;
   }
 
@@ -837,63 +803,18 @@ function bindUIEvents() {
     });
   });
 
-  // Settings modal
+  // Preferences modal
   const openSettings = () => {
     initSettingsUI();
     els.settingsModal.classList.remove('hidden');
   };
-  els.workerPill.addEventListener('click', openSettings);
-  els.workerHintBtn.addEventListener('click', openSettings);
+  els.settingsBtn.addEventListener('click', openSettings);
 
   els.preferredSourceSelect.addEventListener('change', (e) => {
     saveSettings({ preferredSource: e.target.value });
+    initSettingsUI();
     engine.clearCache();
     showToast('已更新默认优先音源');
-  });
-
-  els.testWorkerBtn.addEventListener('click', async () => {
-    const raw = els.workerUrlInput.value.trim();
-    if (!raw) {
-      saveSettings({ workerUrl: '' });
-      engine.clearCache();
-      updateWorkerBadge(false, null);
-      els.workerTestResult.className = 'field-hint';
-      els.workerTestResult.textContent = '已清除 Worker 地址，将回退到浏览器直连模式。';
-      return;
-    }
-
-    els.testWorkerBtn.disabled = true;
-    els.workerTestResult.className = 'field-hint';
-    els.workerTestResult.textContent = '正在连接 Worker 测速…';
-    try {
-      const res = await testWorkerHealth(raw);
-      const saved = saveSettings({ workerUrl: raw });
-      els.workerUrlInput.value = saved.workerUrl;
-      engine.clearCache();
-      updateWorkerBadge(true, res.latencyMs);
-      els.workerTestResult.className = 'field-hint ok';
-      els.workerTestResult.textContent = `连接成功（延迟 ${res.latencyMs}ms），已解锁全部免费音源与 iOS 音频流代理。`;
-      showToast('Cloudflare Worker 配置成功');
-    } catch (err) {
-      updateWorkerBadge(true, false);
-      els.workerTestResult.className = 'field-hint err';
-      els.workerTestResult.textContent = `连接失败：${err?.message || '请确认地址正确且已部署 worker.js'}`;
-    } finally {
-      els.testWorkerBtn.disabled = false;
-    }
-  });
-
-  els.copyWorkerCodeBtn.addEventListener('click', async () => {
-    try {
-      const resp = await fetch('./worker/worker.js');
-      if (!resp.ok) throw new Error('无法读取 worker.js');
-      const code = await resp.text();
-      await navigator.clipboard.writeText(code);
-      showToast('已复制 worker.js 完整代码，直接粘贴到 Cloudflare 即可部署');
-    } catch {
-      window.open('./worker/worker.js', '_blank', 'noopener');
-      showToast('已在新标签打开 worker.js，请全选复制');
-    }
   });
 
   // Generic modal close handlers

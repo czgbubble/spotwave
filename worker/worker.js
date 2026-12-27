@@ -1,24 +1,18 @@
 /**
- * SpotWave Cloudflare Worker
+ * SpotWave Cloudflare Worker (Origin-Whitelisted + HMAC-Signed Audio Proxy)
  *
- * Single-file zero-dependency Worker providing:
- *   GET /api/health   -> Connection & latency check
- *   GET /api/spotify  -> Parse public Spotify playlist / album / track / artist link (no login / no API key)
- *   GET /api/resolve  -> Resolve full-length free audio stream across multiple sources (iOS Safari M4A/MP3 first)
- *   GET /api/stream   -> HTTP Range-aware audio streaming proxy (206 Partial Content for mobile background play)
- *
- * Deploy free on Cloudflare Workers:
- *   1. https://dash.cloudflare.com -> Workers & Pages -> Create -> Create Worker
- *   2. Paste this entire file and click "Deploy"
- *   3. Copy your `https://xxx.workers.dev` URL into SpotWave Settings
+ * Security:
+ *   - Strictly locks `/api/spotify` and `/api/resolve` to `https://czgbubble.github.io`
+ *   - Signs `/api/stream` proxy URLs with a 4-hour HMAC-SHA256 token so:
+ *       1) Unauthorized third parties cannot abuse `/api/stream` as an open proxy
+ *       2) iOS Safari background audio (`mediaserverd` Range requests without Referer) still works 100%
  */
 
-const CORS_HEADERS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-  'Access-Control-Allow-Headers': 'Range, Content-Type, Accept',
-  'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges, Content-Type',
-};
+const ALLOWED_ORIGINS = new Set(['https://czgbubble.github.io']);
+
+// Signing secret for temporary `/api/stream` tokens (override via Cloudflare Worker Secret `STREAM_SECRET` if desired)
+const FALLBACK_SIGN_SECRET = 'sw_hmac_czgbubble_9f4c2a7e1d8b6035a2e9c41f7b0d6e3a';
+const STREAM_TOKEN_TTL_SEC = 4 * 60 * 60; // 4 hours
 
 const BROWSER_UA =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
@@ -26,32 +20,69 @@ const BROWSER_UA =
 let invidiousCache = { ts: 0, list: [] };
 
 export default {
-  async fetch(request) {
+  async fetch(request, env) {
+    const origin = request.headers.get('Origin') || '';
+    const isAllowedOrigin = ALLOWED_ORIGINS.has(origin);
+
     if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: CORS_HEADERS });
+      if (!isAllowedOrigin) {
+        return new Response('Forbidden', { status: 403 });
+      }
+      return new Response(null, { status: 204, headers: buildCorsHeaders(origin) });
     }
 
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, '') || '/';
+    const signSecret = (env && env.STREAM_SECRET) || FALLBACK_SIGN_SECRET;
 
     try {
+      // Health check (safe metadata only, lets owner verify deployment & whitelist)
       if (path === '/' || path === '/api/health') {
-        return jsonResponse({
-          ok: true,
-          service: 'spotwave-worker',
-          version: '1.0.0',
-          sources: ['gd-netease', 'gd-kuwo', 'gd-joox', 'gd-ytmusic', 'jiosaavn', 'invidious', 'audius'],
-          ts: Date.now(),
-        });
+        return jsonResponse(
+          {
+            ok: true,
+            service: 'spotwave-worker',
+            version: '1.1.0',
+            whitelist: Array.from(ALLOWED_ORIGINS),
+            sources: ['gd-netease', 'gd-kuwo', 'gd-joox', 'gd-ytmusic', 'jiosaavn', 'invidious', 'audius'],
+            ts: Date.now(),
+          },
+          200,
+          isAllowedOrigin ? buildCorsHeaders(origin) : {}
+        );
       }
+
+      // Signed audio stream proxy (no Origin header required for iOS Safari background Range playback)
+      if (path === '/api/stream') {
+        const target = url.searchParams.get('url') || '';
+        const ref = url.searchParams.get('ref') || '';
+        const exp = Number(url.searchParams.get('exp') || 0);
+        const sig = url.searchParams.get('sig') || '';
+
+        const valid = await verifyStreamToken(target, ref, exp, sig, signSecret);
+        if (!valid) {
+          return jsonResponse({ error: 'Forbidden: invalid or expired stream signature' }, 403);
+        }
+        return proxyAudioStream(request, target, ref, isAllowedOrigin ? origin : 'https://czgbubble.github.io');
+      }
+
+      // Strict Origin Whitelist for API endpoints
+      if (!isAllowedOrigin) {
+        return jsonResponse(
+          { error: 'Forbidden: origin not allowed' },
+          403
+        );
+      }
+
+      const cors = buildCorsHeaders(origin);
 
       if (path === '/api/spotify') {
         const rawUrl = url.searchParams.get('url') || '';
         if (!rawUrl.trim()) {
-          return jsonResponse({ error: '缺少 Spotify 链接参数 (url)' }, 400);
+          return jsonResponse({ error: '缺少 Spotify 链接参数 (url)' }, 400, cors);
         }
         const data = await fetchSpotifyPublic(rawUrl.trim());
-        return jsonResponse(data, 200, { 'Cache-Control': 'public, max-age=300' });
+        return jsonResponse(data, 200, { ...cors, 'Cache-Control': 'public, max-age=300' });
       }
 
       if (path === '/api/resolve') {
@@ -63,7 +94,7 @@ export default {
         const allCandidates = url.searchParams.get('all') === '1';
 
         if (!title) {
-          return jsonResponse({ error: '缺少歌曲名参数 (title)' }, 400);
+          return jsonResponse({ error: '缺少歌曲名参数 (title)' }, 400, cors);
         }
 
         const result = await resolveAudioTrack({
@@ -74,35 +105,38 @@ export default {
           prefer,
           allCandidates,
           workerOrigin: url.origin,
+          signSecret,
         });
 
-        return jsonResponse(result, 200, { 'Cache-Control': 'public, max-age=180' });
+        return jsonResponse(result, 200, { ...cors, 'Cache-Control': 'public, max-age=180' });
       }
 
-      if (path === '/api/stream') {
-        const target = url.searchParams.get('url') || '';
-        const ref = url.searchParams.get('ref') || '';
-        return proxyAudioStream(request, target, ref);
-      }
-
-      return jsonResponse({ error: 'Not Found' }, 404);
+      return jsonResponse({ error: 'Not Found' }, 404, cors);
     } catch (err) {
       return jsonResponse(
-        {
-          error: err?.message || 'Worker 内部处理失败',
-        },
-        err?.status || 500
+        { error: err?.message || 'Worker 内部处理失败' },
+        err?.status || 500,
+        isAllowedOrigin ? buildCorsHeaders(origin) : {}
       );
     }
   },
 };
+
+function buildCorsHeaders(origin) {
+  return {
+    'Access-Control-Allow-Origin': origin,
+    Vary: 'Origin',
+    'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+    'Access-Control-Allow-Headers': 'Range, Content-Type, Accept',
+    'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges, Content-Type',
+  };
+}
 
 function jsonResponse(payload, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(payload), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
-      ...CORS_HEADERS,
       ...extraHeaders,
     },
   });
@@ -112,6 +146,64 @@ function createError(message, status = 400) {
   const e = new Error(message);
   e.status = status;
   return e;
+}
+
+/* =========================================================================
+ * 0. HMAC-SHA256 Stream Token Signing & Verification
+ * ========================================================================= */
+
+async function hmacHex(message, secret) {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sigBuf = await crypto.subtle.sign('HMAC', key, enc.encode(message));
+  return Array.from(new Uint8Array(sigBuf))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function signStreamToken(targetUrl, ref, exp, secret) {
+  return hmacHex(`${targetUrl}|${ref}|${exp}`, secret);
+}
+
+async function verifyStreamToken(targetUrl, ref, exp, sig, secret) {
+  if (!targetUrl || !sig || !Number.isFinite(exp)) return false;
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (exp < nowSec || exp > nowSec + STREAM_TOKEN_TTL_SEC + 300) return false;
+  const expected = await signStreamToken(targetUrl, ref, exp, secret);
+  if (expected.length !== sig.length) return false;
+  let diff = 0;
+  for (let i = 0; i < expected.length; i++) {
+    diff |= expected.charCodeAt(i) ^ sig.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function wrapStreamUrl(workerOrigin, rawUrl, signSecret, referer = '') {
+  if (!rawUrl) return '';
+  const needsProxy =
+    rawUrl.startsWith('http://') ||
+    Boolean(referer) ||
+    rawUrl.includes('googlevideo.com') ||
+    rawUrl.includes('bilivideo.') ||
+    rawUrl.includes('kuwo.cn') ||
+    rawUrl.includes('music.126.net');
+  if (!needsProxy) return rawUrl;
+
+  const exp = Math.floor(Date.now() / 1000) + STREAM_TOKEN_TTL_SEC;
+  const sig = await signStreamToken(rawUrl, referer, exp, signSecret);
+  const params = new URLSearchParams({
+    url: rawUrl,
+    exp: String(exp),
+    sig,
+  });
+  if (referer) params.set('ref', referer);
+  return `${workerOrigin}/api/stream?${params.toString()}`;
 }
 
 /* =========================================================================
@@ -372,23 +464,8 @@ function scoreCandidate(cand, targetTitle, targetArtist, targetDurationSec) {
   return score;
 }
 
-function wrapStreamUrl(workerOrigin, rawUrl, referer = '') {
-  if (!rawUrl) return '';
-  const needsProxy =
-    rawUrl.startsWith('http://') ||
-    Boolean(referer) ||
-    rawUrl.includes('googlevideo.com') ||
-    rawUrl.includes('bilivideo.') ||
-    rawUrl.includes('kuwo.cn') ||
-    rawUrl.includes('music.126.net');
-  if (!needsProxy) return rawUrl;
-  const params = new URLSearchParams({ url: rawUrl });
-  if (referer) params.set('ref', referer);
-  return `${workerOrigin}/api/stream?${params.toString()}`;
-}
-
 /* --- Source A: GD Studio Music API (netease / kuwo / joox / ytmusic) --- */
-async function resolveFromGDStudio(gdSource, title, artist, durationSec, workerOrigin) {
+async function resolveFromGDStudio(gdSource, title, artist, durationSec, workerOrigin, signSecret) {
   const query = `${title} ${artist.split(',')[0] || ''}`.trim();
   const searchUrl =
     `https://music-api.gdstudio.xyz/api.php?types=search&source=${encodeURIComponent(gdSource)}` +
@@ -412,7 +489,6 @@ async function resolveFromGDStudio(gdSource, title, artist, durationSec, workerO
         durationSec: 0,
         source: `gd-${gdSource}`,
         sourceLabel: formatSourceLabel(`gd-${gdSource}`),
-        rawItem: item,
       };
       cand.score = scoreCandidate(cand, title, artist, durationSec);
       return cand;
@@ -435,8 +511,9 @@ async function resolveFromGDStudio(gdSource, title, artist, durationSec, workerO
         if (!uResp.ok) continue;
         const uData = await uResp.json();
         if (uData?.url && /^https?:\/\//i.test(uData.url)) {
+          const wrappedUrl = await wrapStreamUrl(workerOrigin, uData.url, signSecret, 'https://music.gdstudio.xyz/');
           results.push({
-            url: wrapStreamUrl(workerOrigin, uData.url, 'https://music.gdstudio.xyz/'),
+            url: wrappedUrl,
             directUrl: uData.url,
             title: cand.title,
             artist: cand.artist,
@@ -458,7 +535,7 @@ async function resolveFromGDStudio(gdSource, title, artist, durationSec, workerO
 }
 
 /* --- Source B: JioSaavn (Direct 320k/160k M4A AAC - Excellent for iOS Safari) --- */
-async function resolveFromJioSaavn(title, artist, durationSec, workerOrigin) {
+async function resolveFromJioSaavn(title, artist, durationSec, workerOrigin, signSecret) {
   const query = `${title} ${artist.split(',')[0] || ''}`.trim();
   const resp = await fetch(
     `https://saavn.sumit.co/api/search/songs?query=${encodeURIComponent(query)}&page=0&limit=6`,
@@ -488,8 +565,9 @@ async function resolveFromJioSaavn(title, artist, durationSec, workerOrigin) {
     const coverList = Array.isArray(item.image) ? item.image : [];
     const cover = coverList[coverList.length - 1]?.url || '';
 
+    const wrappedUrl = await wrapStreamUrl(workerOrigin, best.url, signSecret);
     const cand = {
-      url: wrapStreamUrl(workerOrigin, best.url),
+      url: wrappedUrl,
       directUrl: best.url,
       title: decodeHtmlEntities(item.name || ''),
       artist: decodeHtmlEntities(artistNames),
@@ -542,7 +620,7 @@ async function getHealthyInvidiousInstances() {
   return fallback;
 }
 
-async function resolveFromInvidious(title, artist, durationSec, prefer, workerOrigin) {
+async function resolveFromInvidious(title, artist, durationSec, prefer, workerOrigin, signSecret) {
   const instances = await getHealthyInvidiousInstances();
   const query = `${title} ${artist.split(',')[0] || ''} official audio`.trim();
 
@@ -593,16 +671,17 @@ async function resolveFromInvidious(title, artist, durationSec, prefer, workerOr
 
       const rawAudioUrl = picked.url.startsWith('/') ? `${base}${picked.url}` : picked.url;
       const kbps = picked.bitrate ? `${Math.round(Number(picked.bitrate) / 1000)}k` : 'M4A';
+      const wrappedUrl = await wrapStreamUrl(workerOrigin, rawAudioUrl, signSecret);
 
       return [
         {
-          url: wrapStreamUrl(workerOrigin, rawAudioUrl),
+          url: wrappedUrl,
           directUrl: rawAudioUrl,
           title: top.title,
           artist: top.artist,
           durationSec: top.durationSec,
           source: 'invidious',
-          sourceLabel: 'YouTube (Invidious)',
+          sourceLabel: 'YouTube 音频',
           quality: kbps,
           mime: String(picked.type || 'audio/mp4').split(';')[0],
           score: top.score,
@@ -703,21 +782,21 @@ function decodeHtmlEntities(str) {
 }
 
 async function runSingleSource(src, ctx) {
-  const { title, artist, durationSec, prefer, workerOrigin } = ctx;
+  const { title, artist, durationSec, prefer, workerOrigin, signSecret } = ctx;
   try {
     switch (src) {
       case 'gd-netease':
-        return await resolveFromGDStudio('netease', title, artist, durationSec, workerOrigin);
+        return await resolveFromGDStudio('netease', title, artist, durationSec, workerOrigin, signSecret);
       case 'gd-kuwo':
-        return await resolveFromGDStudio('kuwo', title, artist, durationSec, workerOrigin);
+        return await resolveFromGDStudio('kuwo', title, artist, durationSec, workerOrigin, signSecret);
       case 'gd-joox':
-        return await resolveFromGDStudio('joox', title, artist, durationSec, workerOrigin);
+        return await resolveFromGDStudio('joox', title, artist, durationSec, workerOrigin, signSecret);
       case 'gd-ytmusic':
-        return await resolveFromGDStudio('ytmusic', title, artist, durationSec, workerOrigin);
+        return await resolveFromGDStudio('ytmusic', title, artist, durationSec, workerOrigin, signSecret);
       case 'jiosaavn':
-        return await resolveFromJioSaavn(title, artist, durationSec, workerOrigin);
+        return await resolveFromJioSaavn(title, artist, durationSec, workerOrigin, signSecret);
       case 'invidious':
-        return await resolveFromInvidious(title, artist, durationSec, prefer, workerOrigin);
+        return await resolveFromInvidious(title, artist, durationSec, prefer, workerOrigin, signSecret);
       case 'audius':
         return await resolveFromAudius(title, artist, durationSec);
       default:
@@ -737,7 +816,6 @@ async function resolveAudioTrack(ctx) {
   if (source && source !== 'auto' && allSources.includes(source)) {
     collected = await runSingleSource(source, ctx);
   } else if (allCandidates) {
-    // Manual "换源" mode: query multiple sources concurrently to give rich choices
     const settled = await Promise.allSettled(
       ['gd-netease', 'jiosaavn', 'gd-joox', 'gd-kuwo', 'invidious', 'audius'].map((s) => runSingleSource(s, ctx))
     );
@@ -747,7 +825,6 @@ async function resolveAudioTrack(ctx) {
       }
     }
   } else {
-    // Fast waterfall in 2 waves to balance speed & match accuracy
     const wave1 = await Promise.allSettled([
       runSingleSource('gd-netease', ctx),
       runSingleSource('jiosaavn', ctx),
@@ -771,7 +848,6 @@ async function resolveAudioTrack(ctx) {
     }
   }
 
-  // Deduplicate by URL and sort by match score
   const seen = new Set();
   const deduped = [];
   for (const item of collected.sort((a, b) => b.score - a.score)) {
@@ -814,7 +890,7 @@ function isUnsafeHostname(hostname) {
   return false;
 }
 
-async function proxyAudioStream(request, targetUrl, referer) {
+async function proxyAudioStream(request, targetUrl, referer, allowOrigin) {
   let parsed;
   try {
     parsed = new URL(targetUrl);
@@ -847,7 +923,7 @@ async function proxyAudioStream(request, targetUrl, referer) {
     redirect: 'follow',
   });
 
-  const outHeaders = new Headers(CORS_HEADERS);
+  const outHeaders = new Headers(buildCorsHeaders(allowOrigin));
   let contentType = upstream.headers.get('Content-Type') || '';
   if (!contentType || contentType.includes('octet-stream')) {
     if (/\.m4a|\.mp4/i.test(parsed.pathname)) contentType = 'audio/mp4';
