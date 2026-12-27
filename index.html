@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0c0e11" />
+  <meta name="description" content="SpotWave：粘贴公开 Spotify 歌单链接，自动匹配免费音源播放，专为手机浏览器后台与锁屏播放优化。" />
+
+  <!-- iOS Safari PWA & Standalone Support -->
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="SpotWave" />
+
+  <title>SpotWave · Spotify 歌单免费播放器</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Single Persistent Native HTML5 Audio Element for Mobile Background Playback -->
+  <audio id="audio-engine" preload="auto" playsinline webkit-playsinline x-webkit-airplay="allow"></audio>
+
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="top-bar">
+      <div class="brand">
+        <img src="./icons/icon.svg" alt="SpotWave" class="brand-logo" width="32" height="32" />
+        <div class="brand-text">
+          <span class="brand-name">SpotWave</span>
+          <span class="brand-sub">手机后台播放 · 免费多音源</span>
+        </div>
+      </div>
+
+      <button id="btn-open-settings" class="worker-pill" type="button" aria-label="打开 Worker 与音源设置">
+        <span id="worker-status-dot" class="status-dot dot-warn" aria-hidden="true"></span>
+        <span id="worker-status-label">配置 Worker</span>
+        <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z" />
+        </svg>
+      </button>
+    </header>
+
+    <main class="main-content">
+      <!-- Hero Import Section (Option A Only: Public Spotify Link) -->
+      <section class="import-section" aria-label="导入 Spotify 公开歌单">
+        <div class="import-header">
+          <h1>导入公开 Spotify 歌单</h1>
+          <p class="import-desc">粘贴 Spotify 公开歌单、专辑或单曲链接，免登录自动匹配免费音源并支持锁屏后台播放。</p>
+        </div>
+
+        <form id="import-form" class="import-bar" autocomplete="off">
+          <div class="input-wrap">
+            <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+              <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+            </svg>
+            <input
+              id="spotify-url-input"
+              type="url"
+              inputmode="url"
+              placeholder="粘贴 https://open.spotify.com/playlist/... 或 spotify.link/..."
+              aria-label="Spotify 公开歌单链接"
+            />
+            <button id="btn-paste-url" class="icon-btn-subtle" type="button" title="从剪贴板粘贴" aria-label="粘贴链接">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+              </svg>
+            </button>
+          </div>
+          <button id="btn-import-submit" class="btn-primary" type="submit">
+            <span class="btn-label">导入</span>
+            <span class="spinner hidden" aria-hidden="true"></span>
+          </button>
+        </form>
+
+        <div class="import-meta-row">
+          <div class="sample-chips" id="sample-chips">
+            <span class="meta-label">试试公开歌单：</span>
+          </div>
+          <button id="btn-worker-hint" class="link-subtle" type="button">
+            配置免费 Worker 解锁全音源 →
+          </button>
+        </div>
+
+        <div id="import-error" class="inline-alert hidden" role="alert"></div>
+      </section>
+
+      <!-- Saved Playlists Strip -->
+      <section id="saved-playlists-section" class="saved-section hidden" aria-label="已保存的歌单">
+        <div class="section-row">
+          <h2 class="section-title">已导入歌单</h2>
+          <span id="saved-count" class="section-count">0</span>
+        </div>
+        <div id="saved-playlists-strip" class="saved-strip" role="list"></div>
+      </section>
+
+      <!-- Active Playlist View -->
+      <section id="playlist-view" class="playlist-view hidden" aria-label="当前歌单内容">
+        <div class="playlist-hero">
+          <div id="playlist-ambient-bg" class="ambient-bg" aria-hidden="true"></div>
+          <div class="playlist-hero-inner">
+            <div class="playlist-cover-wrap">
+              <img id="playlist-cover" src="./icons/icon-512.png" alt="歌单封面" class="playlist-cover" />
+            </div>
+            <div class="playlist-info">
+              <span id="playlist-type-tag" class="meta-kicker">PLAYLIST</span>
+              <h2 id="playlist-title" class="playlist-title">歌单名称</h2>
+              <p id="playlist-subtitle" class="playlist-subtitle"></p>
+              <div class="playlist-actions">
+                <button id="btn-play-all" class="btn-primary btn-play-all" type="button">
+                  <svg class="icon-sm" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M8 5.14v14l11-7-11-7z" />
+                  </svg>
+                  <span>播放全部</span>
+                </button>
+                <button id="btn-shuffle-all" class="btn-secondary" type="button">
+                  <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polyline points="16 3 21 3 21 8" />
+                    <line x1="4" y1="20" x2="21" y2="3" />
+                    <polyline points="21 16 21 21 16 21" />
+                    <line x1="15" y1="15" x2="21" y2="21" />
+                    <line x1="4" y1="4" x2="9" y2="9" />
+                  </svg>
+                  <span>随机</span>
+                </button>
+                <button id="btn-refresh-playlist" class="btn-icon-outline" type="button" title="重新从 Spotify 同步" aria-label="刷新歌单">
+                  <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polyline points="23 4 23 10 17 10" />
+                    <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+                  </svg>
+                </button>
+                <button id="btn-delete-playlist" class="btn-icon-outline btn-danger-hover" type="button" title="移除本地歌单" aria-label="删除歌单">
+                  <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polyline points="3 6 5 6 21 6" />
+                    <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                    <path d="M10 11v6M14 11v6" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </div>
+          <p id="playlist-truncated-note" class="truncated-note hidden">
+            注：Spotify 公开页单次最多返回前 100 首曲目。
+          </p>
+        </div>
+
+        <!-- Tracklist Toolbar -->
+        <div class="tracklist-toolbar">
+          <div class="filter-wrap">
+            <svg class="filter-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="11" cy="11" r="8" />
+              <line x1="21" y1="21" x2="16.65" y2="16.65" />
+            </svg>
+            <input id="track-filter-input" type="search" placeholder="筛选歌单内歌曲或歌手…" aria-label="筛选歌曲" />
+          </div>
+          <span id="tracklist-count-label" class="tracklist-count"></span>
+        </div>
+
+        <!-- Track List -->
+        <div id="track-list" class="track-list" role="list"></div>
+      </section>
+
+      <!-- Empty State -->
+      <section id="empty-state" class="empty-state" aria-label="使用说明">
+        <div class="empty-card">
+          <div class="empty-steps">
+            <div class="empty-step">
+              <span class="step-num">01</span>
+              <div>
+                <h3>复制 Spotify 公开歌单链接</h3>
+                <p>在 Spotify App 或网页版点击「分享 → 复制链接」，确认歌单已设为公开。</p>
+              </div>
+            </div>
+            <div class="empty-step">
+              <span class="step-num">02</span>
+              <div>
+                <h3>自动匹配免费音频直链</h3>
+                <p>优先匹配兼容 iOS Safari 与 Android 浏览器的 M4A / MP3 原生音频流，单曲支持一键换源。</p>
+              </div>
+            </div>
+            <div class="empty-step">
+              <span class="step-num">03</span>
+              <div>
+                <h3>锁屏 &amp; 后台连续播放</h3>
+                <p>内置下一首预解析与系统 Media Session 锁屏切歌控制，添加到手机主屏幕体验更佳。</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Persistent Mobile Mini Player -->
+  <div id="mini-player" class="mini-player hidden" role="region" aria-label="迷你播放器">
+    <div class="mini-progress-track">
+      <div id="mini-progress-fill" class="mini-progress-fill"></div>
+    </div>
+    <div class="mini-player-inner">
+      <button id="btn-expand-player" class="mini-track-btn" type="button" aria-label="展开全屏播放界面">
+        <img id="mini-cover" src="./icons/icon-192.png" alt="" class="mini-cover" />
+        <div class="mini-meta">
+          <div id="mini-title" class="mini-title">未播放</div>
+          <div id="mini-subtitle" class="mini-subtitle">选择一首歌开始播放</div>
+        </div>
+      </button>
+      <div class="mini-controls">
+        <button id="btn-mini-play" class="mini-ctrl-btn mini-play-btn" type="button" aria-label="播放或暂停">
+          <svg id="mini-icon-play" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z" /></svg>
+          <svg id="mini-icon-pause" class="hidden" viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zm8 0h4v14h-4z" /></svg>
+          <span id="mini-spinner" class="spinner spinner-dark hidden"></span>
+        </button>
+        <button id="btn-mini-next" class="mini-ctrl-btn" type="button" aria-label="下一首">
+          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M5 5.14v13.72L15 12 5 5.14zM17 5h2v14h-2V5z" /></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Full-Screen Now Playing Sheet -->
+  <div id="player-sheet" class="player-sheet hidden" role="dialog" aria-modal="true" aria-label="正在播放">
+    <div id="sheet-ambient-bg" class="sheet-ambient-bg" aria-hidden="true"></div>
+    <div class="player-sheet-inner">
+      <header class="sheet-top">
+        <button id="btn-close-sheet" class="sheet-icon-btn" type="button" aria-label="收起播放器">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <polyline points="6 9 12 15 18 9" />
+          </svg>
+        </button>
+        <div class="sheet-top-center">
+          <span class="sheet-kicker">正在播放</span>
+          <span id="sheet-playlist-name" class="sheet-playlist-name">SpotWave</span>
+        </div>
+        <button id="btn-sheet-source-top" class="sheet-icon-btn" type="button" title="切换当前歌曲音源" aria-label="换源">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="17 1 21 5 17 9" />
+            <path d="M3 11V9a4 4 0 0 1 4-4h14" />
+            <polyline points="7 23 3 19 7 15" />
+            <path d="M21 13v2a4 4 0 0 1-4 4H3" />
+          </svg>
+        </button>
+      </header>
+
+      <!-- Artwork / Lyrics Toggle Stage -->
+      <div class="sheet-stage">
+        <div id="stage-artwork-view" class="stage-artwork-view">
+          <img id="sheet-cover" src="./icons/icon-512.png" alt="专辑封面" class="sheet-cover" />
+        </div>
+        <div id="stage-lyrics-view" class="stage-lyrics-view hidden">
+          <div id="lyrics-container" class="lyrics-container">
+            <p class="lyrics-placeholder">正在加载歌词…</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Track Meta & Source Status -->
+      <div class="sheet-meta">
+        <div class="sheet-meta-text">
+          <h2 id="sheet-title" class="sheet-title">未播放</h2>
+          <p id="sheet-artist" class="sheet-artist">—</p>
+        </div>
+        <button id="btn-sheet-source-badge" class="source-badge-btn" type="button">
+          <span id="sheet-source-text">准备中</span>
+        </button>
+      </div>
+
+      <!-- Progress Bar -->
+      <div class="sheet-progress">
+        <input id="seek-slider" type="range" min="0" max="100" value="0" step="0.1" aria-label="播放进度" />
+        <div class="time-row">
+          <span id="time-current">0:00</span>
+          <span id="time-duration">0:00</span>
+        </div>
+      </div>
+
+      <!-- Main Playback Controls -->
+      <div class="sheet-controls">
+        <button id="btn-shuffle" class="ctrl-secondary" type="button" aria-label="随机播放">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="16 3 21 3 21 8" />
+            <line x1="4" y1="20" x2="21" y2="3" />
+            <polyline points="21 16 21 21 16 21" />
+            <line x1="15" y1="15" x2="21" y2="21" />
+            <line x1="4" y1="4" x2="9" y2="9" />
+          </svg>
+        </button>
+        <button id="btn-prev" class="ctrl-skip" type="button" aria-label="上一首">
+          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h2v14H6V5zm3.5 7 10 7V5l-10 7z" /></svg>
+        </button>
+        <button id="btn-play-pause" class="ctrl-play-main" type="button" aria-label="播放或暂停">
+          <svg id="sheet-icon-play" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z" /></svg>
+          <svg id="sheet-icon-pause" class="hidden" viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zm8 0h4v14h-4z" /></svg>
+          <span id="sheet-spinner" class="spinner spinner-dark hidden"></span>
+        </button>
+        <button id="btn-next" class="ctrl-skip" type="button" aria-label="下一首">
+          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 5h2v14h-2V5zM4.5 19l10-7-10-7v14z" /></svg>
+        </button>
+        <button id="btn-repeat" class="ctrl-secondary" type="button" aria-label="循环模式">
+          <svg id="icon-repeat-all" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="17 1 21 5 17 9" />
+            <path d="M3 11V9a4 4 0 0 1 4-4h14" />
+            <polyline points="7 23 3 19 7 15" />
+            <path d="M21 13v2a4 4 0 0 1-4 4H3" />
+          </svg>
+          <span id="repeat-one-badge" class="repeat-one-badge hidden">1</span>
+        </button>
+      </div>
+
+      <!-- Bottom Utility Bar -->
+      <div class="sheet-utilities">
+        <button id="btn-toggle-lyrics" class="util-btn" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M4 6h16M4 12h12M4 18h8" />
+          </svg>
+          <span>歌词</span>
+        </button>
+        <button id="btn-open-source-modal" class="util-btn" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="2" />
+            <path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14" />
+          </svg>
+          <span>换源</span>
+        </button>
+        <button id="btn-open-sleep-modal" class="util-btn" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+          </svg>
+          <span id="sleep-btn-label">定时</span>
+        </button>
+        <a id="btn-open-spotify-ext" class="util-btn" href="https://open.spotify.com" target="_blank" rel="noopener noreferrer">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+            <polyline points="15 3 21 3 21 9" />
+            <line x1="10" y1="14" x2="21" y2="3" />
+          </svg>
+          <span>原曲</span>
+        </a>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings & Cloudflare Worker Setup Modal -->
+  <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="settings-modal-title">Worker 与音源设置</h2>
+        <button class="modal-close-btn" data-close-modal="settings-modal" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label for="worker-url-input">Cloudflare Worker 地址（推荐免费自建）</label>
+          <div class="worker-input-row">
+            <input
+              id="worker-url-input"
+              type="url"
+              placeholder="https://spotwave-worker.你的名字.workers.dev"
+              autocomplete="off"
+            />
+            <button id="btn-test-worker" class="btn-primary btn-compact" type="button">保存并测速</button>
+          </div>
+          <p id="worker-test-result" class="field-hint">
+            未配置时将使用浏览器直连兜底；部署自己的免费 Cloudflare Worker 后可稳定解析所有公开链接（含短链）并解锁全部免费音源与 iOS 音频流代理。
+          </p>
+        </div>
+
+        <div class="form-group">
+          <label for="preferred-source-select">默认优先音源</label>
+          <select id="preferred-source-select"></select>
+        </div>
+
+        <div class="guide-box">
+          <div class="guide-header">
+            <h3>1 分钟免费部署 Cloudflare Worker</h3>
+            <button id="btn-copy-worker-code" class="btn-secondary btn-compact" type="button">一键复制 worker.js</button>
+          </div>
+          <ol class="guide-steps">
+            <li>登录 <a href="https://dash.cloudflare.com/" target="_blank" rel="noopener noreferrer">Cloudflare 控制台</a>（免费账号每天 10 万次请求）。</li>
+            <li>左侧进入 <strong>Workers &amp; Pages → Create → Create Worker</strong>，点 Deploy 创建空 Worker。</li>
+            <li>点击 <strong>Edit code</strong>，全选清空后粘贴刚才复制的 <code>worker.js</code> 代码，点击右上角 <strong>Deploy</strong>。</li>
+            <li>把生成的 <code>https://xxx.workers.dev</code> 地址填到上方输入框并点击「保存并测速」。</li>
+          </ol>
+        </div>
+
+        <div class="tips-box">
+          <h3>手机后台播放提示</h3>
+          <ul>
+            <li><strong>iPhone (Safari)</strong>：点底部分享按钮 →「添加到主屏幕」作为独立 App 使用，锁屏和切后台都能稳定连续播放。</li>
+            <li><strong>Android (Chrome / Edge)</strong>：直接播放即可在通知栏和锁屏界面切歌，也可添加到主屏幕。</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Switch Audio Source Modal -->
+  <div id="source-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="source-modal-title">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="source-modal-title">切换歌曲音源</h2>
+        <button class="modal-close-btn" data-close-modal="source-modal" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="source-modal-track" class="source-modal-track"></p>
+        <div id="source-filter-pills" class="source-filter-pills"></div>
+        <div id="source-candidates-list" class="candidate-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Sleep Timer Modal -->
+  <div id="sleep-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sleep-modal-title">
+    <div class="modal-sheet modal-sheet-sm">
+      <div class="modal-header">
+        <h2 id="sleep-modal-title">定时关闭</h2>
+        <button class="modal-close-btn" data-close-modal="sleep-modal" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="sleep-options" id="sleep-options">
+          <button class="sleep-opt-btn" data-sleep="0" type="button">关闭定时</button>
+          <button class="sleep-opt-btn" data-sleep="track" type="button">播完当前歌曲后停止</button>
+          <button class="sleep-opt-btn" data-sleep="15" type="button">15 分钟后停止</button>
+          <button class="sleep-opt-btn" data-sleep="30" type="button">30 分钟后停止</button>
+          <button class="sleep-opt-btn" data-sleep="45" type="button">45 分钟后停止</button>
+          <button class="sleep-opt-btn" data-sleep="60" type="button">60 分钟后停止</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
