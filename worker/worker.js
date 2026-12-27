@@ -1,13 +1,15 @@
 /**
- * SpotWave Cloudflare Worker v2.0.0
- * (Origin-Whitelisted + HMAC-Signed Audio Proxy + 4 Fast Direct Free Audio Sources)
+ * SpotWave Cloudflare Worker v2.1.0
+ * (Origin-Whitelisted + HMAC-Signed Audio Proxy + 6 Fast Direct Free Audio Sources)
  *
- * Audio Sources (all direct official APIs/CDNs, parallel <3.5s resolution):
- *   1. SoundCloud Official Web API -> Full-length Progressive MP3 / Unencrypted AAC HLS (.m3u)
- *   2. JioSaavn Official Web API   -> Pure-JS DES-ECB decrypted 320k/160k M4A AAC direct CDN
- *   3. Kuwo Official Direct API    -> Full-length MP3 (auto-filters 11s VIP stubs via HEAD size check)
- *   4. Audius Official Open API    -> Full-length 320k MP3 direct stream
- *   Fallback: iTunes 30s AAC preview (only if all 4 full-track sources miss)
+ * Audio Sources (all parallel <4.5s resolution, prioritized for studio originals):
+ *   1. NetEase Original (CloudSearch + Meting 320k MP3 with dual mirror + full-length guard)
+ *   2. Kuwo Official Direct API    -> Full-length MP3 (auto-filters 11s VIP stubs via HEAD size check)
+ *   3. Kugou Official Direct API   -> Non-VIP full-length HTTPS MP3 (great CN/JP fallback)
+ *   4. JioSaavn Official Web API   -> Pure-JS DES-ECB decrypted 320k/160k M4A AAC direct CDN
+ *   5. SoundCloud Official Web API -> Full-length Progressive MP3 / Unencrypted AAC HLS (.m3u)
+ *   6. Audius Official Open API    -> Full-length 320k MP3 direct stream
+ *   Fallback: iTunes 30s AAC preview (only if all 6 full-track sources miss)
  *
  * Security:
  *   - Strictly locks `/api/spotify` and `/api/resolve` to `https://czgbubble.github.io`
@@ -48,9 +50,9 @@ export default {
           {
             ok: true,
             service: 'spotwave-worker',
-            version: '2.0.0',
+            version: '2.1.0',
             whitelist: Array.from(ALLOWED_ORIGINS),
-            sources: ['soundcloud', 'jiosaavn', 'kuwo', 'audius'],
+            sources: ['netease', 'kuwo', 'kugou', 'jiosaavn', 'soundcloud', 'audius'],
             ts: Date.now(),
           },
           200,
@@ -372,36 +374,110 @@ async function fetchSpotifyPublic(rawUrl) {
 }
 
 /* =========================================================================
- * 2. Smart Title/Artist/Duration Scoring
+ * 2. Smart Title/Artist/Duration Scoring (Original-First + Anti-Cover)
  * ========================================================================= */
 
-const NOISE_WORDS = [
+const NO_VOCAL_WORDS = [
   'karaoke',
   'instrumental',
+  'ktv',
+  'ktv版',
+  '伴奏',
+  '纯音乐',
+  '消音',
+  '卡拉ok',
+  '钢琴版',
+  '吉他版',
+  '八音盒',
+  'piano version',
+  'piano cover',
+  'piano arrangement',
+  'guitar solo',
+  'guitar cover',
+  'violin cover',
+  'music box',
+];
+
+const STRONG_VARIANT_WORDS = [
   'slowed',
   'reverb',
   'nightcore',
   'sped up',
+  'speed up',
   '8d audio',
+  '8d',
   'reaction',
   '1 hour',
   '10 hours',
-  'piano version',
-  'guitar solo',
-  'guitar cover',
   'tutorial',
   'mashup',
   'techno',
   'ambient version',
   'cover',
   'remix',
-  '伴奏',
+  'bootleg',
+  'tribute',
+  'made famous by',
+  'in the style of',
+  'dj版',
   '翻唱',
+  '翻自',
+  '原唱',
   '教学',
-  '钢琴版',
-  '吉他版',
-  '纯音乐',
+  '吉他弹唱',
+  '弹唱',
+  '男生版',
+  '女生版',
+  '男声版',
+  '女声版',
+  '治愈版',
+  '温柔版',
+  '烟嗓版',
+  '完整版翻唱',
+  '改编版',
+  '改编',
+  '串烧',
 ];
+
+const SECONDARY_VARIANT_WORDS = [
+  'live',
+  'acoustic',
+  'unplugged',
+  'lofi',
+  'lo-fi',
+  'piano',
+  'orchestra',
+  'symphony',
+  '8-bit',
+  '8bit',
+  'chiptune',
+  'tv size',
+  'short ver',
+  'concert',
+  'medley',
+  'rework',
+  'edit',
+  'mix',
+  'extended',
+  'club',
+  '现场',
+  '演唱会',
+  '抖音',
+  'tiktok',
+];
+
+const CATALOG_SOURCES = new Set(['netease', 'kuwo', 'kugou', 'jiosaavn']);
+
+function cleanSearchTitle(title) {
+  const raw = String(title || '').trim();
+  const cleaned = raw
+    .replace(/\s*[\(\[（【](?:feat\.?|ft\.?|featuring|with)\s+[^\)\]）】]*[\)\]）】]/gi, '')
+    .replace(/\s*[\(\[（【](?:remaster(?:ed)?|radio edit|single version|album version|explicit|clean|deluxe|bonus track|from\s+["“].*?["”])[^\)\]）】]*[\)\]）】]/gi, '')
+    .replace(/\s+-\s*(?:remaster(?:ed)?|radio edit|single version|album version|explicit|from\s+.*|20\d{2}\s*remaster.*|19\d{2}\s*remaster.*).*$/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned || raw;
+}
 
 function normalizeText(str) {
   return String(str || '')
@@ -428,48 +504,107 @@ function tokenOverlap(a, b) {
 
 function computeTitleScore(candTitle, targetTitle) {
   const cNorm = normalizeText(candTitle);
-  const tNorm = normalizeText(targetTitle);
+  const tNorm = normalizeText(cleanSearchTitle(targetTitle));
   if (!tNorm || !cNorm) return 0;
-  if (cNorm === tNorm) return 58;
-  if (cNorm.includes(tNorm) || tNorm.includes(cNorm)) return 44;
-  return Math.round(tokenOverlap(targetTitle, candTitle) * 38);
+  if (cNorm === tNorm) return 60;
+  if (cNorm.includes(tNorm) || tNorm.includes(cNorm)) return 46;
+  return Math.round(tokenOverlap(tNorm, cNorm) * 40);
+}
+
+function hasWordToken(haystackLower, word) {
+  if (/^[a-z0-9-]+$/i.test(word)) {
+    // Match ASCII keywords on word boundaries so "live" doesn't hit "alive"/"deliver"
+    const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`, 'i').test(haystackLower);
+  }
+  return haystackLower.includes(word);
 }
 
 function scoreCandidate(cand, targetTitle, targetArtist, targetDurationSec) {
   const titleScore = computeTitleScore(cand.title, targetTitle);
-  if (titleScore < 16) return -50; // Reject unrelated songs even if same artist
+  if (titleScore < 16) return -60; // Reject unrelated songs even if same artist
 
-  const aNorm = normalizeText(targetArtist.split(',')[0] || targetArtist);
+  const artistParts = String(targetArtist || '')
+    .split(/[,/&、]+/)
+    .map((s) => normalizeText(s))
+    .filter(Boolean);
+  const primaryArtist = artistParts[0] || '';
   const cArtistNorm = normalizeText(cand.artist);
-  const combined = `${normalizeText(cand.title)} ${cArtistNorm}`;
+  const cTitleNorm = normalizeText(cand.title);
+  const combined = `${cTitleNorm} ${cArtistNorm}`;
 
   let score = titleScore;
+  let directArtistMatch = false;
 
-  if (aNorm) {
-    if (cArtistNorm.includes(aNorm) || aNorm.includes(cArtistNorm) || combined.includes(aNorm)) {
-      score += 30;
+  if (primaryArtist) {
+    const exactOrSub =
+      cArtistNorm &&
+      (cArtistNorm === primaryArtist ||
+        cArtistNorm.includes(primaryArtist) ||
+        primaryArtist.includes(cArtistNorm) ||
+        artistParts.some((ap) => ap.length >= 2 && cArtistNorm.includes(ap)));
+
+    if (exactOrSub) {
+      score += 36;
+      directArtistMatch = true;
+    } else if (cArtistNorm && tokenOverlap(targetArtist, cArtistNorm) >= 0.5) {
+      score += 24;
+      directArtistMatch = true;
+    } else if (cTitleNorm.includes(primaryArtist)) {
+      // Artist only mentioned inside the title (very common for user uploads / covers)
+      score += 8;
     } else {
-      score += Math.round(tokenOverlap(targetArtist, combined) * 22);
+      const ov = tokenOverlap(targetArtist, combined);
+      score += ov > 0 ? Math.round(ov * 14) : -14;
     }
+  }
+
+  // Reward official studio catalog sources when both title & artist genuinely match
+  if (directArtistMatch && CATALOG_SOURCES.has(cand.source)) {
+    score += 14;
   }
 
   if (targetDurationSec > 20 && cand.durationSec > 20) {
     const diff = Math.abs(cand.durationSec - targetDurationSec);
-    if (diff <= 6) score += 20;
-    else if (diff <= 15) score += 12;
-    else if (diff <= 30) score += 4;
-    else if (diff > 90) score -= 24;
+    if (diff <= 4) score += 22;
+    else if (diff <= 10) score += 14;
+    else if (diff <= 20) score += 6;
+    else if (diff > 90) score -= 32;
+    else if (diff > 45) score -= 16;
   }
 
   const rawCandLower = `${cand.title} ${cand.artist}`.toLowerCase();
   const rawTargetLower = `${targetTitle} ${targetArtist}`.toLowerCase();
-  for (const bad of NOISE_WORDS) {
-    if (rawCandLower.includes(bad) && !rawTargetLower.includes(bad)) {
-      score -= 18;
+
+  // Heavy penalty for karaoke/instrumental/KTV tracks unless user explicitly searched for them
+  for (const bad of NO_VOCAL_WORDS) {
+    if (hasWordToken(rawCandLower, bad) && !hasWordToken(rawTargetLower, bad)) {
+      score -= 65;
+      break;
     }
   }
 
-  if (cand.isPreview) score -= 70;
+  let variantHits = 0;
+  for (const bad of STRONG_VARIANT_WORDS) {
+    if (hasWordToken(rawCandLower, bad) && !hasWordToken(rawTargetLower, bad)) {
+      score -= 36;
+      variantHits++;
+      if (variantHits >= 2) break;
+    }
+  }
+  for (const bad of SECONDARY_VARIANT_WORDS) {
+    if (bad === 'edit' && rawCandLower.includes('radio edit')) continue;
+    if (hasWordToken(rawCandLower, bad) && !hasWordToken(rawTargetLower, bad)) {
+      score -= 24;
+      break;
+    }
+  }
+  // DJ standalone token penalty (e.g. "DJ xxx" or "(DJ)")
+  if (hasWordToken(rawCandLower, 'dj') && !hasWordToken(rawTargetLower, 'dj')) {
+    score -= 32;
+  }
+
+  if (cand.isPreview) score -= 80;
   return score;
 }
 
@@ -568,137 +703,332 @@ function decryptSaavnUrl(b64) {
 }
 
 /* =========================================================================
- * 4. Four Live Direct Free Audio Sources
+ * 4. Six Live Direct Free Audio Sources (Original-Track Prioritized)
  * ========================================================================= */
 
-/* --- Source 1: SoundCloud Official Web API (Progressive MP3 + Unencrypted AAC HLS) --- */
-async function getSoundCloudClientId(forceRefresh = false) {
-  const now = Date.now();
-  if (!forceRefresh && scClientIdCache.id && now - scClientIdCache.ts < 6 * 60 * 60 * 1000) {
-    return scClientIdCache.id;
-  }
-  const htmlResp = await fetch('https://soundcloud.com', {
-    headers: { 'User-Agent': DESKTOP_UA },
-    signal: AbortSignal.timeout(4500),
-  });
-  if (!htmlResp.ok) return scClientIdCache.id || '';
-  const html = await htmlResp.text();
-  const jsMatches = Array.from(html.matchAll(/https:\/\/a-v2\.sndcdn\.com\/assets\/[^"']+\.js/g)).map((m) => m[0]);
-  for (const jsUrl of jsMatches.slice(-4).reverse()) {
-    try {
-      const jr = await fetch(jsUrl, { signal: AbortSignal.timeout(3500) });
-      if (!jr.ok) continue;
-      const js = await jr.text();
-      const cidMatch = js.match(/client_id:"([A-Za-z0-9]{20,40})"/);
-      if (cidMatch?.[1]) {
-        scClientIdCache = { ts: now, id: cidMatch[1] };
-        return cidMatch[1];
-      }
-    } catch {
-      // Try next bundle
-    }
-  }
-  return scClientIdCache.id || '';
+const METING_NETEASE_MIRRORS = [
+  'https://api.qijieya.cn/meting/',
+  'https://api.injahow.cn/meting/',
+];
+
+function minFullTrackBytes(candDurSec, targetDurSec) {
+  const refDur = Math.max(candDurSec || 0, targetDurSec || 0);
+  if (refDur <= 45) return 500000;
+  // 128kbps = ~16 KB/s; requiring ~9.5 KB/s reliably rejects 30s (~480KB) & 11s (~181KB) VIP stubs
+  return Math.max(650000, Math.round(refDur * 9500));
 }
 
-async function resolveFromSoundCloud(title, artist, durationSec) {
-  let cid = await getSoundCloudClientId(false);
-  if (!cid) return [];
-
-  const query = `${title} ${artist.split(',')[0] || ''}`.trim();
-  const searchUrl = (id) =>
-    `https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(query)}&client_id=${encodeURIComponent(id)}&limit=10`;
-
-  let resp = await fetch(searchUrl(cid), {
-    headers: { 'User-Agent': DESKTOP_UA },
-    signal: AbortSignal.timeout(4500),
-  });
-  if (resp.status === 401 || resp.status === 403) {
-    cid = await getSoundCloudClientId(true);
-    if (!cid) return [];
-    resp = await fetch(searchUrl(cid), {
-      headers: { 'User-Agent': DESKTOP_UA },
-      signal: AbortSignal.timeout(4500),
-    });
-  }
-  if (!resp.ok) return [];
-  const data = await resp.json();
-  const list = Array.isArray(data?.collection) ? data.collection : [];
-
-  const scored = [];
-  for (const item of list) {
-    const durMs = Number(item.duration || 0);
-    const fullDurMs = Number(item.full_duration || durMs);
-    if (durMs < 45000 || (fullDurMs > 0 && durMs < fullDurMs * 0.85)) continue; // Skip 30s Go+ previews
-
-    const transcodings = Array.isArray(item.media?.transcodings) ? item.media.transcodings : [];
-    const prog = transcodings.find((t) => t?.format?.protocol === 'progressive' && t.url);
-    const hlsMp4 = transcodings.find(
-      (t) => t?.format?.protocol === 'hls' && String(t?.format?.mime_type || '').includes('mp4') && t.url
-    );
-    const hlsAny = transcodings.find((t) => t?.format?.protocol === 'hls' && t.url);
-    const picked = prog || hlsMp4 || hlsAny;
-    if (!picked) continue;
-
-    const cand = {
-      title: item.title || '',
-      artist: item.user?.username || '',
-      durationSec: Math.round(durMs / 1000),
-      cover: (item.artwork_url || '').replace('-large', '-t500x500'),
-      transcodingUrl: picked.url,
-      isHls: picked.format.protocol === 'hls',
-      mime: picked.format.protocol === 'hls' ? 'application/vnd.apple.mpegurl' : 'audio/mpeg',
-    };
-    cand.score = scoreCandidate(cand, title, artist, durationSec);
-    if (cand.score >= 28) scored.push(cand);
-  }
-
-  const top = scored.sort((a, b) => b.score - a.score).slice(0, 3);
-  const resolved = [];
-  await Promise.allSettled(
-    top.map(async (c) => {
-      try {
-        const sep = c.transcodingUrl.includes('?') ? '&' : '?';
-        const r = await fetch(`${c.transcodingUrl}${sep}client_id=${encodeURIComponent(cid)}`, {
+async function resolveMetingNeteaseUrl(songId, minBytes) {
+  for (const base of METING_NETEASE_MIRRORS) {
+    try {
+      const r302 = await fetch(
+        `${base}?server=netease&type=url&id=${encodeURIComponent(songId)}`,
+        {
+          redirect: 'manual',
           headers: { 'User-Agent': DESKTOP_UA },
-          signal: AbortSignal.timeout(3500),
-        });
-        if (!r.ok) return;
-        const j = await r.json();
-        if (j?.url) {
-          resolved.push({
-            url: j.url,
-            directUrl: j.url,
-            title: c.title,
-            artist: c.artist,
-            durationSec: c.durationSec,
-            cover: c.cover,
-            source: 'soundcloud',
-            sourceLabel: 'SoundCloud',
-            quality: c.isHls ? 'AAC HLS' : 'MP3',
-            mime: c.mime,
-            isHls: c.isHls,
-            score: c.score,
-            isPreview: false,
+          signal: AbortSignal.timeout(4200),
+        }
+      );
+      let loc = r302.headers.get('location') || '';
+      if (!loc && r302.ok && String(r302.headers.get('content-type') || '').startsWith('audio/')) {
+        loc = r302.url;
+      }
+      if (!loc || !/^https?:\/\//i.test(loc)) continue;
+
+      const httpsUrl = loc.replace(/^http:\/\//i, 'https://');
+      const head = await fetch(httpsUrl, {
+        method: 'HEAD',
+        headers: { 'User-Agent': BROWSER_UA },
+        signal: AbortSignal.timeout(3000),
+      });
+      const len = Number(head.headers.get('Content-Length') || 0);
+      if (!head.ok || (len > 0 && len < minBytes)) continue;
+
+      return { url: httpsUrl, bytes: len };
+    } catch {
+      // Try next Meting mirror
+    }
+  }
+  return null;
+}
+
+/* --- Source 1: NetEase Official Catalog (CloudSearch + Meting 320k MP3) --- */
+async function resolveFromNetease(title, artist, durationSec) {
+  const cleanTitle = cleanSearchTitle(title);
+  const primaryArtist = (artist || '').split(/[,/&、]+/)[0]?.trim() || '';
+  const query = `${cleanTitle} ${primaryArtist}`.trim();
+
+  let songs = [];
+  try {
+    const sr = await fetch('https://music.163.com/api/cloudsearch/pc', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'User-Agent': DESKTOP_UA,
+        Referer: 'https://music.163.com/',
+      },
+      body: `s=${encodeURIComponent(query)}&type=1&limit=15`,
+      signal: AbortSignal.timeout(4200),
+    });
+    if (sr.ok) {
+      const sj = await sr.json();
+      if (Array.isArray(sj?.result?.songs)) {
+        songs = sj.result.songs.map((s) => ({
+          id: String(s.id || ''),
+          title: s.name || '',
+          artist: Array.isArray(s.ar) ? s.ar.map((a) => a.name).filter(Boolean).join(', ') : '',
+          durationSec: Math.round(Number(s.dt || 0) / 1000),
+          cover: (s.al?.picUrl || '').replace(/^http:\/\//i, 'https://'),
+        }));
+      }
+    }
+  } catch {
+    // Fallback to Meting search below
+  }
+
+  if (!songs.length) {
+    try {
+      const mr = await fetch(
+        `https://api.qijieya.cn/meting/?server=netease&type=search&id=${encodeURIComponent(query)}`,
+        {
+          headers: { 'User-Agent': DESKTOP_UA },
+          signal: AbortSignal.timeout(4200),
+        }
+      );
+      if (mr.ok) {
+        const list = await mr.json();
+        if (Array.isArray(list)) {
+          songs = list.slice(0, 8).map((item) => {
+            const idMatch = String(item.url || '').match(/[?&]id=(\d+)/);
+            return {
+              id: idMatch ? idMatch[1] : '',
+              title: item.name || '',
+              artist: item.artist || '',
+              durationSec: 0,
+              cover: '',
+            };
           });
         }
-      } catch {
-        // Skip failed transcoding
       }
+    } catch {
+      return [];
+    }
+  }
+
+  const ranked = songs
+    .filter((s) => s.id && s.title)
+    .map((s) => {
+      const cand = { ...s, source: 'netease', isPreview: false };
+      cand.score = scoreCandidate(cand, title, artist, durationSec);
+      return cand;
+    })
+    .filter((c) => c.score >= 34)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 2);
+
+  if (!ranked.length) return [];
+
+  const resolved = [];
+  await Promise.allSettled(
+    ranked.map(async (cand) => {
+      const minBytes = minFullTrackBytes(cand.durationSec, durationSec);
+      const hit = await resolveMetingNeteaseUrl(cand.id, minBytes);
+      if (!hit?.url) return;
+
+      const durRef = cand.durationSec || durationSec || 200;
+      const is320 = hit.bytes >= durRef * 28000;
+      resolved.push({
+        url: hit.url,
+        directUrl: hit.url,
+        title: cand.title,
+        artist: cand.artist,
+        durationSec: cand.durationSec,
+        cover: cand.cover,
+        source: 'netease',
+        sourceLabel: '网易云原版',
+        quality: is320 ? '320k MP3' : '128k MP3',
+        mime: 'audio/mpeg',
+        isHls: false,
+        score: cand.score + (is320 ? 4 : 0),
+        isPreview: false,
+      });
     })
   );
 
   return resolved.sort((a, b) => b.score - a.score);
 }
 
-/* --- Source 2: JioSaavn Official Direct API (Pure-JS DES-ECB -> 320k/160k M4A) --- */
+/* --- Source 2: Kuwo Official Direct API (Full-Length MP3 with VIP Stub Guard) --- */
+async function resolveFromKuwoDirect(title, artist, durationSec, workerOrigin, signSecret) {
+  const cleanTitle = cleanSearchTitle(title);
+  const query = `${cleanTitle} ${artist.split(/[,/&、]+/)[0] || ''}`.trim();
+  const resp = await fetch(
+    `http://search.kuwo.cn/r.s?all=${encodeURIComponent(query)}&ft=music&rformat=json&encoding=utf8&pn=0&rn=8&vipver=MUSIC_8.0.3.0`,
+    {
+      headers: { 'User-Agent': DESKTOP_UA },
+      signal: AbortSignal.timeout(4000),
+    }
+  );
+  if (!resp.ok) return [];
+  const rawText = await resp.text();
+  let parsed;
+  try {
+    // Kuwo returns single-quoted JSON keys/values
+    parsed = JSON.parse(rawText.replace(/'/g, '"'));
+  } catch {
+    return [];
+  }
+
+  const list = Array.isArray(parsed?.abslist) ? parsed.abslist : [];
+  const ranked = list
+    .map((item) => {
+      const rid = String(item.DC_TARGETID || item.MUSICRID || '').replace(/^MUSIC_/i, '');
+      const cand = {
+        rid,
+        source: 'kuwo',
+        title: decodeHtmlEntities(item.SONGNAME || item.NAME || ''),
+        artist: decodeHtmlEntities(item.ARTIST || ''),
+        durationSec: Number(item.DURATION || 0),
+        isPreview: false,
+      };
+      cand.score = scoreCandidate(cand, title, artist, durationSec);
+      return cand;
+    })
+    .filter((c) => c.rid && c.score >= 30)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 3);
+
+  const results = [];
+  await Promise.allSettled(
+    ranked.map(async (cand) => {
+      try {
+        const uResp = await fetch(
+          `http://antiserver.kuwo.cn/anti.s?format=mp3&rid=MUSIC_${encodeURIComponent(cand.rid)}&type=convert_url&response=url`,
+          {
+            headers: { 'User-Agent': DESKTOP_UA },
+            signal: AbortSignal.timeout(2800),
+          }
+        );
+        if (!uResp.ok) return;
+        const mp3Url = (await uResp.text()).trim();
+        if (!/^https?:\/\//i.test(mp3Url)) return;
+
+        // Guard against Kuwo's 11-second VIP stub (~180KB) via fast HEAD size check
+        const head = await fetch(mp3Url, {
+          method: 'HEAD',
+          headers: { 'User-Agent': DESKTOP_UA },
+          signal: AbortSignal.timeout(2500),
+        });
+        const len = Number(head.headers.get('Content-Length') || 0);
+        const minBytes = minFullTrackBytes(cand.durationSec, durationSec);
+        if (!head.ok || (len > 0 && len < minBytes)) return;
+
+        const wrappedUrl = await wrapStreamUrl(workerOrigin, mp3Url, signSecret);
+        results.push({
+          url: wrappedUrl,
+          directUrl: mp3Url,
+          title: cand.title,
+          artist: cand.artist,
+          durationSec: cand.durationSec,
+          source: 'kuwo',
+          sourceLabel: '酷我直连',
+          quality: 'MP3',
+          mime: 'audio/mpeg',
+          isHls: false,
+          score: cand.score,
+          isPreview: false,
+        });
+      } catch {
+        // Skip failed Kuwo candidate
+      }
+    })
+  );
+  return results.sort((a, b) => b.score - a.score).slice(0, 2);
+}
+
+/* --- Source 3: Kugou Official Direct API (Non-VIP Full HTTPS MP3) --- */
+async function resolveFromKugouDirect(title, artist, durationSec) {
+  const cleanTitle = cleanSearchTitle(title);
+  const query = `${cleanTitle} ${artist.split(/[,/&、]+/)[0] || ''}`.trim();
+  const resp = await fetch(
+    `http://mobilecdn.kugou.com/api/v3/search/song?format=json&keyword=${encodeURIComponent(query)}&page=1&pagesize=8`,
+    {
+      headers: { 'User-Agent': DESKTOP_UA },
+      signal: AbortSignal.timeout(4000),
+    }
+  );
+  if (!resp.ok) return [];
+  const json = await resp.json();
+  const items = Array.isArray(json?.data?.info) ? json.data.info : [];
+
+  const ranked = items
+    .map((it) => {
+      const cand = {
+        hash: String(it.hash || ''),
+        source: 'kugou',
+        title: decodeHtmlEntities(it.songname || ''),
+        artist: decodeHtmlEntities(it.singername || ''),
+        durationSec: Number(it.duration || 0),
+        isPreview: false,
+      };
+      cand.score = scoreCandidate(cand, title, artist, durationSec);
+      return cand;
+    })
+    .filter((c) => c.hash && c.score >= 28)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 3);
+
+  const results = [];
+  await Promise.allSettled(
+    ranked.map(async (cand) => {
+      try {
+        const r2 = await fetch(
+          `https://m.kugou.com/app/i/getSongInfo.php?cmd=playInfo&hash=${encodeURIComponent(cand.hash)}`,
+          {
+            headers: { 'User-Agent': BROWSER_UA },
+            signal: AbortSignal.timeout(3000),
+          }
+        );
+        if (!r2.ok) return;
+        const j2 = await r2.json();
+        const rawUrl = String(j2?.url || (Array.isArray(j2?.backup_url) ? j2.backup_url[0] : '') || '');
+        if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) return;
+        const httpsUrl = rawUrl.replace(/^http:\/\//i, 'https://');
+        const cover = String(j2?.imgUrl || '').replace('{size}', '400').replace(/^http:\/\//i, 'https://');
+
+        results.push({
+          url: httpsUrl,
+          directUrl: httpsUrl,
+          title: cand.title,
+          artist: cand.artist,
+          durationSec: cand.durationSec || Number(j2?.timeLength || 0),
+          cover,
+          source: 'kugou',
+          sourceLabel: '酷狗直连',
+          quality: 'MP3',
+          mime: 'audio/mpeg',
+          isHls: false,
+          score: cand.score,
+          isPreview: false,
+        });
+      } catch {
+        // Skip failed Kugou item
+      }
+    })
+  );
+
+  return results.sort((a, b) => b.score - a.score).slice(0, 2);
+}
+
+/* --- Source 4: JioSaavn Official Direct API (Pure-JS DES-ECB -> 320k/160k M4A) --- */
 async function resolveFromJioSaavnOfficial(title, artist, durationSec) {
-  const query = `${title} ${artist.split(',')[0] || ''}`.trim();
+  const cleanTitle = cleanSearchTitle(title);
+  const query = `${cleanTitle} ${artist.split(/[,/&、]+/)[0] || ''}`.trim();
   const resp = await fetch(
     `https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web6dot0&n=8&p=1&q=${encodeURIComponent(query)}`,
     {
       headers: { 'User-Agent': DESKTOP_UA },
-      signal: AbortSignal.timeout(4500),
+      signal: AbortSignal.timeout(4200),
     }
   );
   if (!resp.ok) return [];
@@ -736,101 +1066,142 @@ async function resolveFromJioSaavnOfficial(title, artist, durationSec) {
       isPreview: false,
     };
     cand.score = scoreCandidate(cand, title, artist, durationSec);
-    if (cand.score >= 28) candidates.push(cand);
+    if (cand.score >= 30) candidates.push(cand);
   }
 
-  return candidates.sort((a, b) => b.score - a.score).slice(0, 3);
+  return candidates.sort((a, b) => b.score - a.score).slice(0, 2);
 }
 
-/* --- Source 3: Kuwo Official Direct API (Full-Length MP3 with VIP Stub Guard) --- */
-async function resolveFromKuwoDirect(title, artist, durationSec, workerOrigin, signSecret) {
-  const query = `${title} ${artist.split(',')[0] || ''}`.trim();
-  const resp = await fetch(
-    `http://search.kuwo.cn/r.s?all=${encodeURIComponent(query)}&ft=music&rformat=json&encoding=utf8&pn=0&rn=6&vipver=MUSIC_8.0.3.0`,
-    {
+/* --- Source 5: SoundCloud Official Web API (Progressive MP3 + Unencrypted AAC HLS) --- */
+async function getSoundCloudClientId(forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && scClientIdCache.id && now - scClientIdCache.ts < 6 * 60 * 60 * 1000) {
+    return scClientIdCache.id;
+  }
+  const htmlResp = await fetch('https://soundcloud.com', {
+    headers: { 'User-Agent': DESKTOP_UA },
+    signal: AbortSignal.timeout(4200),
+  });
+  if (!htmlResp.ok) return scClientIdCache.id || '';
+  const html = await htmlResp.text();
+  const jsMatches = Array.from(html.matchAll(/https:\/\/a-v2\.sndcdn\.com\/assets\/[^"']+\.js/g)).map((m) => m[0]);
+  for (const jsUrl of jsMatches.slice(-4).reverse()) {
+    try {
+      const jr = await fetch(jsUrl, { signal: AbortSignal.timeout(3200) });
+      if (!jr.ok) continue;
+      const js = await jr.text();
+      const cidMatch = js.match(/client_id:"([A-Za-z0-9]{20,40})"/);
+      if (cidMatch?.[1]) {
+        scClientIdCache = { ts: now, id: cidMatch[1] };
+        return cidMatch[1];
+      }
+    } catch {
+      // Try next bundle
+    }
+  }
+  return scClientIdCache.id || '';
+}
+
+async function resolveFromSoundCloud(title, artist, durationSec) {
+  let cid = await getSoundCloudClientId(false);
+  if (!cid) return [];
+
+  const cleanTitle = cleanSearchTitle(title);
+  const query = `${cleanTitle} ${artist.split(/[,/&、]+/)[0] || ''}`.trim();
+  const searchUrl = (id) =>
+    `https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(query)}&client_id=${encodeURIComponent(id)}&limit=10`;
+
+  let resp = await fetch(searchUrl(cid), {
+    headers: { 'User-Agent': DESKTOP_UA },
+    signal: AbortSignal.timeout(4200),
+  });
+  if (resp.status === 401 || resp.status === 403) {
+    cid = await getSoundCloudClientId(true);
+    if (!cid) return [];
+    resp = await fetch(searchUrl(cid), {
       headers: { 'User-Agent': DESKTOP_UA },
       signal: AbortSignal.timeout(4200),
-    }
-  );
+    });
+  }
   if (!resp.ok) return [];
-  const rawText = await resp.text();
-  let parsed;
-  try {
-    // Kuwo returns single-quoted JSON keys/values
-    parsed = JSON.parse(rawText.replace(/'/g, '"'));
-  } catch {
-    return [];
+  const data = await resp.json();
+  const list = Array.isArray(data?.collection) ? data.collection : [];
+
+  const scored = [];
+  for (const item of list) {
+    const durMs = Number(item.duration || 0);
+    const fullDurMs = Number(item.full_duration || durMs);
+    if (durMs < 45000 || (fullDurMs > 0 && durMs < fullDurMs * 0.85)) continue; // Skip 30s Go+ previews
+
+    const transcodings = Array.isArray(item.media?.transcodings) ? item.media.transcodings : [];
+    const prog = transcodings.find((t) => t?.format?.protocol === 'progressive' && t.url);
+    const hlsMp4 = transcodings.find(
+      (t) => t?.format?.protocol === 'hls' && String(t?.format?.mime_type || '').includes('mp4') && t.url
+    );
+    const hlsAny = transcodings.find((t) => t?.format?.protocol === 'hls' && t.url);
+    const picked = prog || hlsMp4 || hlsAny;
+    if (!picked) continue;
+
+    const cand = {
+      source: 'soundcloud',
+      title: item.title || '',
+      artist: item.user?.username || '',
+      durationSec: Math.round(durMs / 1000),
+      cover: (item.artwork_url || '').replace('-large', '-t500x500'),
+      transcodingUrl: picked.url,
+      isHls: picked.format.protocol === 'hls',
+      mime: picked.format.protocol === 'hls' ? 'application/vnd.apple.mpegurl' : 'audio/mpeg',
+      isPreview: false,
+    };
+    cand.score = scoreCandidate(cand, title, artist, durationSec);
+    if (cand.score >= 28) scored.push(cand);
   }
 
-  const list = Array.isArray(parsed?.abslist) ? parsed.abslist : [];
-  const ranked = list
-    .map((item) => {
-      const rid = String(item.DC_TARGETID || item.MUSICRID || '').replace(/^MUSIC_/i, '');
-      const cand = {
-        rid,
-        title: decodeHtmlEntities(item.SONGNAME || item.NAME || ''),
-        artist: decodeHtmlEntities(item.ARTIST || ''),
-        durationSec: Number(item.DURATION || 0),
-      };
-      cand.score = scoreCandidate(cand, title, artist, durationSec);
-      return cand;
-    })
-    .filter((c) => c.rid && c.score >= 28)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 3);
-
-  const results = [];
-  for (const cand of ranked) {
-    try {
-      const uResp = await fetch(
-        `http://antiserver.kuwo.cn/anti.s?format=mp3&rid=MUSIC_${encodeURIComponent(cand.rid)}&type=convert_url&response=url`,
-        {
+  const top = scored.sort((a, b) => b.score - a.score).slice(0, 2);
+  const resolved = [];
+  await Promise.allSettled(
+    top.map(async (c) => {
+      try {
+        const sep = c.transcodingUrl.includes('?') ? '&' : '?';
+        const r = await fetch(`${c.transcodingUrl}${sep}client_id=${encodeURIComponent(cid)}`, {
           headers: { 'User-Agent': DESKTOP_UA },
-          signal: AbortSignal.timeout(3000),
+          signal: AbortSignal.timeout(3200),
+        });
+        if (!r.ok) return;
+        const j = await r.json();
+        if (j?.url) {
+          resolved.push({
+            url: j.url,
+            directUrl: j.url,
+            title: c.title,
+            artist: c.artist,
+            durationSec: c.durationSec,
+            cover: c.cover,
+            source: 'soundcloud',
+            sourceLabel: 'SoundCloud',
+            quality: c.isHls ? 'AAC HLS' : 'MP3',
+            mime: c.mime,
+            isHls: c.isHls,
+            score: c.score,
+            isPreview: false,
+          });
         }
-      );
-      if (!uResp.ok) continue;
-      const mp3Url = (await uResp.text()).trim();
-      if (!/^https?:\/\//i.test(mp3Url)) continue;
+      } catch {
+        // Skip failed transcoding
+      }
+    })
+  );
 
-      // Guard against Kuwo's 11-second VIP stub (~180KB) via fast HEAD size check
-      const head = await fetch(mp3Url, {
-        method: 'HEAD',
-        headers: { 'User-Agent': DESKTOP_UA },
-        signal: AbortSignal.timeout(2500),
-      });
-      const len = Number(head.headers.get('Content-Length') || 0);
-      if (!head.ok || (len > 0 && len < 500000)) continue;
-
-      const wrappedUrl = await wrapStreamUrl(workerOrigin, mp3Url, signSecret);
-      results.push({
-        url: wrappedUrl,
-        directUrl: mp3Url,
-        title: cand.title,
-        artist: cand.artist,
-        durationSec: cand.durationSec,
-        source: 'kuwo',
-        sourceLabel: '酷我直连',
-        quality: 'MP3',
-        mime: 'audio/mpeg',
-        isHls: false,
-        score: cand.score,
-        isPreview: false,
-      });
-      if (results.length >= 2) break;
-    } catch {
-      // Try next Kuwo candidate
-    }
-  }
-  return results;
+  return resolved.sort((a, b) => b.score - a.score);
 }
 
-/* --- Source 4: Audius Official Open API (Direct 320k MP3) --- */
+/* --- Source 6: Audius Official Open API (Direct 320k MP3) --- */
 async function resolveFromAudius(title, artist, durationSec) {
-  const query = `${title} ${artist.split(',')[0] || ''}`.trim();
+  const cleanTitle = cleanSearchTitle(title);
+  const query = `${cleanTitle} ${artist.split(/[,/&、]+/)[0] || ''}`.trim();
   const resp = await fetch(
     `https://api.audius.co/v1/tracks/search?query=${encodeURIComponent(query)}&app_name=spotwave`,
-    { signal: AbortSignal.timeout(4200) }
+    { signal: AbortSignal.timeout(4000) }
   );
   if (!resp.ok) return [];
   const json = await resp.json();
@@ -861,7 +1232,8 @@ async function resolveFromAudius(title, artist, durationSec) {
 
 /* --- Last-resort Fallback: iTunes 30s AAC Preview --- */
 async function resolveFromItunesPreview(title, artist, durationSec) {
-  const query = `${title} ${artist.split(',')[0] || ''}`.trim();
+  const cleanTitle = cleanSearchTitle(title);
+  const query = `${cleanTitle} ${artist.split(/[,/&、]+/)[0] || ''}`.trim();
   const resp = await fetch(
     `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&media=music&entity=song&limit=5`,
     { signal: AbortSignal.timeout(3500) }
@@ -887,7 +1259,7 @@ async function resolveFromItunesPreview(title, artist, durationSec) {
       isPreview: true,
     };
     cand.score = scoreCandidate(cand, title, artist, durationSec);
-    if (cand.score > -45) candidates.push(cand);
+    if (cand.score > -55) candidates.push(cand);
   }
   return candidates.sort((a, b) => b.score - a.score).slice(0, 1);
 }
@@ -906,12 +1278,16 @@ async function runSingleSource(src, ctx) {
   const { title, artist, durationSec, workerOrigin, signSecret } = ctx;
   try {
     switch (src) {
-      case 'soundcloud':
-        return await resolveFromSoundCloud(title, artist, durationSec);
-      case 'jiosaavn':
-        return await resolveFromJioSaavnOfficial(title, artist, durationSec);
+      case 'netease':
+        return await resolveFromNetease(title, artist, durationSec);
       case 'kuwo':
         return await resolveFromKuwoDirect(title, artist, durationSec, workerOrigin, signSecret);
+      case 'kugou':
+        return await resolveFromKugouDirect(title, artist, durationSec);
+      case 'jiosaavn':
+        return await resolveFromJioSaavnOfficial(title, artist, durationSec);
+      case 'soundcloud':
+        return await resolveFromSoundCloud(title, artist, durationSec);
       case 'audius':
         return await resolveFromAudius(title, artist, durationSec);
       default:
@@ -924,14 +1300,14 @@ async function runSingleSource(src, ctx) {
 
 async function resolveAudioTrack(ctx) {
   const { source, title, artist, durationSec } = ctx;
-  const allSources = ['soundcloud', 'jiosaavn', 'kuwo', 'audius'];
+  const allSources = ['netease', 'kuwo', 'kugou', 'jiosaavn', 'soundcloud', 'audius'];
 
   let collected = [];
 
   if (source && source !== 'auto' && allSources.includes(source)) {
     collected = await runSingleSource(source, ctx);
   } else {
-    // Run all 4 live direct sources concurrently (completes in ~1.5-4s)
+    // Run all 6 live direct sources concurrently (completes in ~1.5-4.5s)
     const settled = await Promise.allSettled(allSources.map((s) => runSingleSource(s, ctx)));
     for (const r of settled) {
       if (r.status === 'fulfilled' && Array.isArray(r.value)) {
@@ -941,11 +1317,14 @@ async function resolveAudioTrack(ctx) {
   }
 
   const seen = new Set();
+  const seenMeta = new Set();
   const deduped = [];
   for (const item of collected.sort((a, b) => b.score - a.score)) {
     const key = item.directUrl || item.url;
-    if (!key || seen.has(key)) continue;
+    const metaKey = `${item.source}|${normalizeText(item.title)}|${normalizeText(item.artist)}|${item.durationSec || 0}`;
+    if (!key || seen.has(key) || seenMeta.has(metaKey)) continue;
     seen.add(key);
+    seenMeta.add(metaKey);
     deduped.push(item);
   }
 
@@ -966,7 +1345,7 @@ async function resolveAudioTrack(ctx) {
   return {
     found: true,
     best: deduped[0],
-    candidates: deduped.slice(0, 8),
+    candidates: deduped.slice(0, 10),
   };
 }
 

@@ -9,10 +9,12 @@ const SETTINGS_KEY = 'spotwave_settings_v2';
 export const WORKER_BASE_URL = 'https://black-dream-3d8e.lanyan6459.workers.dev';
 
 export const SOURCE_OPTIONS = [
-  { id: 'auto', label: '自动优选（推荐）', desc: '4 大直连音源并发匹配最佳全曲' },
-  { id: 'soundcloud', label: 'SoundCloud', desc: '全球 / 日语 / 华语全曲（HLS / MP3）' },
-  { id: 'jiosaavn', label: 'JioSaavn', desc: '320k / 160k M4A 官方直链' },
+  { id: 'auto', label: '自动优选（推荐）', desc: '6 大直连音源并发匹配原版全曲，自动过滤翻唱' },
+  { id: 'netease', label: '网易云原版', desc: '华语 / 日语 / 欧美 320k 原版全曲（优先）' },
   { id: 'kuwo', label: '酷我直连', desc: '华语 / 流行完整 MP3（自动过滤试听）' },
+  { id: 'kugou', label: '酷狗直连', desc: '免费完整 MP3 直链（华语 / 现场补位）' },
+  { id: 'jiosaavn', label: 'JioSaavn', desc: '320k / 160k M4A 官方直链' },
+  { id: 'soundcloud', label: 'SoundCloud', desc: '全球 / 日语 / 华语全曲（HLS / MP3）' },
   { id: 'audius', label: 'Audius', desc: '320k MP3 独立与电音曲库' },
 ];
 
