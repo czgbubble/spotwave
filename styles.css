@@ -108,10 +108,48 @@ a {
 }
 
 .brand-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 17px;
   font-weight: 800;
   letter-spacing: -0.02em;
   line-height: 1.15;
+}
+
+.version-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: var(--radius-pill);
+  background: rgba(30, 215, 96, 0.14);
+  color: var(--accent);
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+.version-box {
+  background: rgba(12, 14, 17, 0.65);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.version-info-row {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.version-info-row strong {
+  color: var(--text-primary);
 }
 
 .brand-sub {

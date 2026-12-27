@@ -1,4 +1,5 @@
 import {
+  WORKER_BASE_URL,
   SOURCE_OPTIONS,
   SAMPLE_PLAYLISTS,
   loadSettings,
@@ -10,6 +11,7 @@ import {
 } from './spotify-client.js';
 import { SpotWaveAudioEngine } from './audio-engine.js';
 
+const APP_VERSION = 'v2.1.0';
 const PLAYLISTS_STORAGE_KEY = 'spotwave_playlists_v1';
 const ACTIVE_PLAYLIST_KEY = 'spotwave_active_playlist_v1';
 const RENDER_PAGE_SIZE = 120;
@@ -109,6 +111,10 @@ const els = {
 
   settingsModal: document.getElementById('settings-modal'),
   preferredSourceSelect: document.getElementById('preferred-source-select'),
+  appVersionTag: document.getElementById('app-version-tag'),
+  modalAppVersion: document.getElementById('modal-app-version'),
+  modalWorkerVersion: document.getElementById('modal-worker-version'),
+  forceRefreshBtn: document.getElementById('btn-force-refresh'),
 
   sourceModal: document.getElementById('source-modal'),
   sourceModalTrack: document.getElementById('source-modal-track'),
@@ -930,9 +936,30 @@ function bindUIEvents() {
   });
 
   // Preferences modal
+  const checkWorkerVersion = async () => {
+    if (!els.modalWorkerVersion) return;
+    els.modalWorkerVersion.textContent = '检测中…';
+    const t0 = performance.now();
+    try {
+      const resp = await fetch(`${WORKER_BASE_URL}/api/health`, {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(6000),
+      });
+      const data = await resp.json();
+      const ms = Math.round(performance.now() - t0);
+      els.modalWorkerVersion.textContent = data?.version ? `v${data.version} · ${ms}ms` : `在线 · ${ms}ms`;
+    } catch {
+      els.modalWorkerVersion.textContent = '连接异常';
+    }
+  };
+
+  if (els.appVersionTag) els.appVersionTag.textContent = APP_VERSION;
+  if (els.modalAppVersion) els.modalAppVersion.textContent = APP_VERSION;
+
   const openSettings = () => {
     initSettingsUI();
     els.settingsModal.classList.remove('hidden');
+    checkWorkerVersion();
   };
   els.settingsBtn.addEventListener('click', openSettings);
 
@@ -942,6 +969,27 @@ function bindUIEvents() {
     engine.clearCache();
     showToast('已更新默认优先音源');
   });
+
+  if (els.forceRefreshBtn) {
+    els.forceRefreshBtn.addEventListener('click', async () => {
+      showToast('正在清理缓存并刷新…');
+      try {
+        if ('caches' in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys.map((k) => caches.delete(k)));
+        }
+        if ('serviceWorker' in navigator) {
+          const regs = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(regs.map((r) => r.unregister()));
+        }
+      } catch {
+        // Ignore cleanup errors
+      }
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.set('_v', String(Date.now()));
+      window.location.replace(nextUrl.toString());
+    });
+  }
 
   // Generic modal close handlers
   document.querySelectorAll('[data-close-modal]').forEach((btn) => {
