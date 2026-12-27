@@ -11,7 +11,7 @@ import {
 } from './spotify-client.js';
 import { SpotWaveAudioEngine } from './audio-engine.js';
 
-const APP_VERSION = 'v2.1.0';
+const APP_VERSION = 'v2.2.0';
 const PLAYLISTS_STORAGE_KEY = 'spotwave_playlists_v1';
 const ACTIVE_PLAYLIST_KEY = 'spotwave_active_playlist_v1';
 const RENDER_PAGE_SIZE = 120;
@@ -450,8 +450,9 @@ function renderTrackList(pl) {
 
   for (const { track, origIdx } of visibleItems) {
     const isActive = origIdx === activeTrackIdx;
+    const pinned = engine.getPinnedCandidate(track);
     const cached = engine.getCachedResolution(track);
-    const activeCand = cached ? cached.candidates[cached.activeCandidateIdx] || cached.best : null;
+    const activeCand = cached ? cached.candidates[cached.activeCandidateIdx] || cached.best : pinned;
 
     const row = document.createElement('div');
     row.className = `track-row${isActive ? ' active' : ''}`;
@@ -463,7 +464,7 @@ function renderTrackList(pl) {
       : String(origIdx + 1);
 
     const sourceBadgeHtml = activeCand
-      ? `<span class="track-source-chip${activeCand.isPreview ? ' preview' : ''}">${escapeHtml(activeCand.sourceLabel)}</span>`
+      ? `<span class="track-source-chip${activeCand.isPreview ? ' preview' : ''}">${pinned ? '已固定 · ' : ''}${escapeHtml(activeCand.sourceLabel)}</span>`
       : '';
 
     row.innerHTML = `
@@ -692,39 +693,67 @@ async function searchSourcesForModal(sourceId, allCandidates) {
     force: true,
     source: sourceId,
     allCandidates,
+    ignorePin: true,
   });
 
   if (state.sourceModalTrack?.track !== ctx.track) return;
 
+  els.sourceCandidatesList.innerHTML = '';
+
+  const pinned = engine.getPinnedCandidate(ctx.track);
+  if (pinned) {
+    const pinBar = document.createElement('div');
+    pinBar.className = 'candidate-item current';
+    pinBar.innerHTML = `
+      <div class="candidate-main">
+        <div class="candidate-title">已固定音源：${escapeHtml(pinned.sourceLabel || pinned.source)}</div>
+        <div class="candidate-sub">${escapeHtml(pinned.title || ctx.track.title)}</div>
+      </div>
+      <button class="track-switch-btn" type="button">恢复自动</button>
+    `;
+    pinBar.querySelector('button').addEventListener('click', () => {
+      engine.unpinTrack(ctx.track);
+      showToast('已恢复该歌曲自动匹配音源');
+      searchSourcesForModal(sourceId, allCandidates);
+    });
+    els.sourceCandidatesList.appendChild(pinBar);
+  }
+
   if (!res || !res.candidates?.length) {
-    els.sourceCandidatesList.innerHTML =
-      '<p class="field-hint err">当前音源未返回匹配结果，请尝试点击上方其他音源标签。</p>';
+    const errP = document.createElement('p');
+    errP.className = 'field-hint err';
+    errP.textContent = '当前音源未返回匹配结果，请尝试点击上方其他音源标签。';
+    els.sourceCandidatesList.appendChild(errP);
     return;
   }
 
-  els.sourceCandidatesList.innerHTML = '';
   const activeUrl = engine.activeStreamUrl || audioEl.src;
 
   for (const cand of res.candidates) {
+    const isPinnedMatch =
+      pinned &&
+      pinned.source === cand.source &&
+      (pinned.title || '').toLowerCase() === (cand.title || '').toLowerCase();
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = `candidate-item${activeUrl === cand.url ? ' current' : ''}`;
+    btn.className = `candidate-item${activeUrl === cand.url || isPinnedMatch ? ' current' : ''}`;
     const durText = cand.durationSec ? ` · ${formatTime(cand.durationSec)}` : '';
     btn.innerHTML = `
       <div class="candidate-main">
         <div class="candidate-title">${escapeHtml(cand.title || ctx.track.title)}</div>
         <div class="candidate-sub">${escapeHtml(cand.artist || ctx.track.artist)}${durText}</div>
       </div>
-      <span class="candidate-badge">${escapeHtml(cand.sourceLabel)} · ${escapeHtml(cand.quality || 'AUDIO')}</span>
+      <span class="candidate-badge">${isPinnedMatch ? '已固定 · ' : ''}${escapeHtml(cand.sourceLabel)} · ${escapeHtml(cand.quality || 'AUDIO')}</span>
     `;
     btn.addEventListener('click', async () => {
       els.sourceModal.classList.add('hidden');
+      engine.pinCandidate(ctx.track, cand);
       if (engine.currentTrackIndex !== ctx.trackIndex) {
         await engine.playIndex(ctx.trackIndex, { forcedCandidate: cand });
       } else {
         await engine.switchCandidate(cand);
       }
-      showToast(`已切换音源：${cand.sourceLabel}`);
+      showToast(`已切换并永久记住：${cand.sourceLabel}`);
     });
     els.sourceCandidatesList.appendChild(btn);
   }

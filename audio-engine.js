@@ -13,6 +13,39 @@
 import { resolveTrackAudio, fetchTrackArtwork } from './spotify-client.js';
 
 const CACHE_TTL_MS = 25 * 60 * 1000;
+const PINNED_SOURCES_KEY = 'spotwave_pinned_sources_v1';
+
+function loadPinnedSources() {
+  try {
+    const raw = localStorage.getItem(PINNED_SOURCES_KEY);
+    const obj = raw ? JSON.parse(raw) : {};
+    return obj && typeof obj === 'object' ? obj : {};
+  } catch {
+    return {};
+  }
+}
+
+function savePinnedSources(map) {
+  try {
+    const entries = Object.entries(map);
+    // Keep up to 500 most recently pinned tracks to stay well within localStorage limits
+    const trimmed =
+      entries.length > 500
+        ? Object.fromEntries(entries.sort((a, b) => (b[1]?.pinnedAt || 0) - (a[1]?.pinnedAt || 0)).slice(0, 500))
+        : map;
+    localStorage.setItem(PINNED_SOURCES_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+function isUrlLongLived(candidate) {
+  if (!candidate?.url) return false;
+  if (candidate.source === 'jiosaavn' || candidate.source === 'audius' || candidate.source === 'itunes-preview') {
+    return !candidate.url.includes('/api/stream?');
+  }
+  return false;
+}
 
 export class SpotWaveAudioEngine extends EventTarget {
   constructor(audioElement) {
@@ -28,6 +61,7 @@ export class SpotWaveAudioEngine extends EventTarget {
 
     this.resolvedCache = new Map(); // trackKey -> { ts, best, candidates, activeCandidateIdx }
     this.inFlightResolves = new Map();
+    this.pinnedSources = loadPinnedSources();
 
     this.isResolving = false;
     this.currentResolution = null;
@@ -118,52 +152,167 @@ export class SpotWaveAudioEngine extends EventTarget {
     this.resolvedCache.clear();
   }
 
-  getCachedResolution(track) {
+  getPinnedCandidate(track) {
     if (!track) return null;
-    const entry = this.resolvedCache.get(this._trackKey(track));
-    if (!entry) return null;
-    if (Date.now() - entry.ts > CACHE_TTL_MS) {
-      this.resolvedCache.delete(this._trackKey(track));
-      return null;
-    }
-    return entry;
+    return this.pinnedSources[this._trackKey(track)] || null;
   }
 
-  async resolveTrack(track, { force = false, source, allCandidates = false } = {}) {
+  pinCandidate(track, candidate) {
+    if (!track || !candidate?.url) return;
+    const key = this._trackKey(track);
+    const pinRecord = {
+      source: candidate.source || '',
+      sourceLabel: candidate.sourceLabel || '',
+      title: candidate.title || '',
+      artist: candidate.artist || '',
+      durationSec: Number(candidate.durationSec || 0),
+      quality: candidate.quality || '',
+      mime: candidate.mime || '',
+      isHls: Boolean(candidate.isHls),
+      isPreview: Boolean(candidate.isPreview),
+      cover: candidate.cover || '',
+      url: candidate.url,
+      directUrl: candidate.directUrl || candidate.url,
+      pinnedAt: Date.now(),
+      cachedAt: Date.now(),
+    };
+    this.pinnedSources[key] = pinRecord;
+    savePinnedSources(this.pinnedSources);
+
+    const existing = this.getCachedResolution(track);
+    if (existing) {
+      let idx = existing.candidates.findIndex((c) => c.url === candidate.url);
+      if (idx < 0) {
+        existing.candidates.unshift(candidate);
+        idx = 0;
+      }
+      existing.activeCandidateIdx = idx;
+      existing.best = candidate;
+      existing.ts = Date.now();
+    } else {
+      this.resolvedCache.set(key, {
+        ts: Date.now(),
+        best: candidate,
+        candidates: [candidate],
+        activeCandidateIdx: 0,
+      });
+    }
+    this._emit('trackresolved', { track, resolution: this.resolvedCache.get(key) });
+  }
+
+  unpinTrack(track) {
+    if (!track) return;
+    const key = this._trackKey(track);
+    if (this.pinnedSources[key]) {
+      delete this.pinnedSources[key];
+      savePinnedSources(this.pinnedSources);
+    }
+    this.resolvedCache.delete(key);
+    this._emit('trackresolved', { track, resolution: null });
+  }
+
+  _matchPinnedFromCandidates(pinned, candidates) {
+    if (!pinned || !Array.isArray(candidates) || !candidates.length) return null;
+    const pTitle = (pinned.title || '').trim().toLowerCase();
+    const pArtist = (pinned.artist || '').trim().toLowerCase();
+    const exact = candidates.find(
+      (c) => (c.title || '').trim().toLowerCase() === pTitle && (c.artist || '').trim().toLowerCase() === pArtist
+    );
+    if (exact) return exact;
+    const byTitle = candidates.find((c) => (c.title || '').trim().toLowerCase() === pTitle);
+    if (byTitle) return byTitle;
+    if (pinned.durationSec > 10) {
+      const byDur = candidates.find((c) => Math.abs(Number(c.durationSec || 0) - pinned.durationSec) <= 3);
+      if (byDur) return byDur;
+    }
+    return candidates[0];
+  }
+
+  getCachedResolution(track) {
+    if (!track) return null;
+    const key = this._trackKey(track);
+    const entry = this.resolvedCache.get(key);
+    if (entry && Date.now() - entry.ts <= CACHE_TTL_MS) {
+      return entry;
+    }
+    if (entry) this.resolvedCache.delete(key);
+
+    // Check if user has a pinned source whose URL is still valid (long-lived CDN or fresh signed URL)
+    const pinned = this.pinnedSources[key];
+    if (pinned?.url && (isUrlLongLived(pinned) || Date.now() - (pinned.cachedAt || 0) <= CACHE_TTL_MS)) {
+      const synthesized = {
+        ts: Date.now(),
+        best: pinned,
+        candidates: [pinned],
+        activeCandidateIdx: 0,
+      };
+      this.resolvedCache.set(key, synthesized);
+      return synthesized;
+    }
+    return null;
+  }
+
+  async resolveTrack(track, { force = false, source, allCandidates = false, ignorePin = false } = {}) {
     if (!track) return null;
     const key = this._trackKey(track);
 
-    if (!force && !allCandidates && (!source || source === 'auto')) {
+    if (!force && !allCandidates && !ignorePin && (!source || source === 'auto')) {
       const cached = this.getCachedResolution(track);
       if (cached) return cached;
     }
 
-    const flightKey = `${key}:${source || 'auto'}:${allCandidates ? 1 : 0}`;
+    const pinned = !ignorePin && !allCandidates && (!source || source === 'auto') ? this.pinnedSources[key] : null;
+    const flightKey = `${key}:${pinned?.source || source || 'auto'}:${allCandidates ? 1 : 0}:${ignorePin ? 1 : 0}`;
     if (this.inFlightResolves.has(flightKey)) {
       return this.inFlightResolves.get(flightKey);
     }
 
-    const promise = resolveTrackAudio(track, { source, allCandidates })
-      .then((res) => {
-        if (res?.found && res?.best?.url) {
-          const entry = {
-            ts: Date.now(),
-            best: res.best,
-            candidates: Array.isArray(res.candidates) && res.candidates.length ? res.candidates : [res.best],
-            activeCandidateIdx: 0,
-          };
-          if (res.best.cover && !track.cover) {
-            track.cover = res.best.cover;
+    const promise = (async () => {
+      // If user pinned a specific source for this track, re-resolve fresh URL from that exact source first
+      if (pinned?.source) {
+        const pinnedRes = await resolveTrackAudio(track, { source: pinned.source, allCandidates: false });
+        if (pinnedRes?.found && pinnedRes.candidates?.length) {
+          const picked = this._matchPinnedFromCandidates(pinned, pinnedRes.candidates);
+          if (picked?.url) {
+            const ordered = [picked, ...pinnedRes.candidates.filter((c) => c.url !== picked.url)];
+            const entry = {
+              ts: Date.now(),
+              best: picked,
+              candidates: ordered,
+              activeCandidateIdx: 0,
+            };
+            // Refresh cached URL timestamp in localStorage
+            this.pinnedSources[key] = { ...pinned, url: picked.url, directUrl: picked.directUrl || picked.url, cachedAt: Date.now() };
+            savePinnedSources(this.pinnedSources);
+            if (picked.cover && !track.cover) track.cover = picked.cover;
+            this.resolvedCache.set(key, entry);
+            this._emit('trackresolved', { track, resolution: entry });
+            return entry;
           }
+        }
+      }
+
+      const res = await resolveTrackAudio(track, { source, allCandidates });
+      if (res?.found && res?.best?.url) {
+        const entry = {
+          ts: Date.now(),
+          best: res.best,
+          candidates: Array.isArray(res.candidates) && res.candidates.length ? res.candidates : [res.best],
+          activeCandidateIdx: 0,
+        };
+        if (res.best.cover && !track.cover) {
+          track.cover = res.best.cover;
+        }
+        if (!ignorePin) {
           this.resolvedCache.set(key, entry);
           this._emit('trackresolved', { track, resolution: entry });
-          return entry;
         }
-        return null;
-      })
-      .finally(() => {
-        this.inFlightResolves.delete(flightKey);
-      });
+        return entry;
+      }
+      return null;
+    })().finally(() => {
+      this.inFlightResolves.delete(flightKey);
+    });
 
     this.inFlightResolves.set(flightKey, promise);
     return promise;
@@ -319,25 +468,7 @@ export class SpotWaveAudioEngine extends EventTarget {
   async switchCandidate(candidate) {
     const track = this.currentTrack;
     if (!track || !candidate?.url) return;
-    const key = this._trackKey(track);
-    const existing = this.getCachedResolution(track);
-    if (existing) {
-      let idx = existing.candidates.findIndex((c) => c.url === candidate.url);
-      if (idx < 0) {
-        existing.candidates.unshift(candidate);
-        idx = 0;
-      }
-      existing.activeCandidateIdx = idx;
-      existing.best = candidate;
-      existing.ts = Date.now();
-    } else {
-      this.resolvedCache.set(key, {
-        ts: Date.now(),
-        best: candidate,
-        candidates: [candidate],
-        activeCandidateIdx: 0,
-      });
-    }
+    this.pinCandidate(track, candidate);
     await this._playAtOrderPos(this.orderPos, { forcedCandidate: candidate });
   }
 
@@ -360,9 +491,9 @@ export class SpotWaveAudioEngine extends EventTarget {
       this.errorRetryCount += 1;
       this.statusText = '当前音频流失效，正在重新匹配…';
       this._emit('statechange', this._getStateSnapshot());
-      const fresh = await this.resolveTrack(track, { force: true, allCandidates: true });
+      const fresh = await this.resolveTrack(track, { force: true, allCandidates: true, ignorePin: true });
       if (fresh?.candidates?.length && track === this.currentTrack) {
-        const alt = fresh.candidates.find((c) => c.url !== this.audio.src) || fresh.candidates[0];
+        const alt = fresh.candidates.find((c) => c.url !== this.activeStreamUrl) || fresh.candidates[0];
         this.currentResolution = fresh;
         this.statusText = `${alt.sourceLabel} · ${alt.quality || 'AUDIO'}`;
         this._emit('statechange', this._getStateSnapshot());
