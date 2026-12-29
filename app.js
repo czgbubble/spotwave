@@ -11,9 +11,15 @@ import {
   fetchTrackLyrics,
   fetchTrackArtwork,
 } from './spotify-client.js';
+import {
+  listLocalAudios,
+  deleteLocalAudio,
+  clearAllLocalAudios,
+  formatBytes,
+} from './local-audio-store.js';
 import { SpotWaveAudioEngine } from './audio-engine.js';
 
-const APP_VERSION = 'v2.4.0';
+const APP_VERSION = 'v2.5.0';
 const PLAYLISTS_STORAGE_KEY = 'spotwave_playlists_v1';
 const ACTIVE_PLAYLIST_KEY = 'spotwave_active_playlist_v1';
 const RENDER_PAGE_SIZE = 120;
@@ -121,6 +127,9 @@ const els = {
 
   settingsModal: document.getElementById('settings-modal'),
   preferredSourceSelect: document.getElementById('preferred-source-select'),
+  localAudioSummary: document.getElementById('local-audio-summary'),
+  localAudioList: document.getElementById('local-audio-list'),
+  clearLocalAudiosBtn: document.getElementById('btn-clear-local-audios'),
   appVersionTag: document.getElementById('app-version-tag'),
   modalAppVersion: document.getElementById('modal-app-version'),
   modalWorkerVersion: document.getElementById('modal-worker-version'),
@@ -128,6 +137,10 @@ const els = {
 
   sourceModal: document.getElementById('source-modal'),
   sourceModalTrack: document.getElementById('source-modal-track'),
+  localAudioFileInput: document.getElementById('local-audio-file-input'),
+  bindLocalFileBtn: document.getElementById('btn-bind-local-file'),
+  customAudioUrlInput: document.getElementById('custom-audio-url-input'),
+  bindCustomUrlBtn: document.getElementById('btn-bind-custom-url'),
   sourceFilterPills: document.getElementById('source-filter-pills'),
   sourceCandidatesList: document.getElementById('source-candidates-list'),
 
@@ -765,6 +778,12 @@ function syncActiveLyricLine(currentTime) {
 async function openSourceModalForTrack(track, trackIndex) {
   state.sourceModalTrack = { track, trackIndex };
   els.sourceModalTrack.textContent = `${track.title} — ${track.artist || '未知歌手'}`;
+
+  const pinned = engine.getPinnedCandidate(track);
+  if (els.customAudioUrlInput) {
+    els.customAudioUrlInput.value = pinned?.source === 'custom-url' ? pinned.url || '' : '';
+  }
+
   els.sourceModal.classList.remove('hidden');
 
   renderSourceFilterPills('auto');
@@ -807,16 +826,32 @@ async function searchSourcesForModal(sourceId, allCandidates) {
   if (pinned) {
     const pinBar = document.createElement('div');
     pinBar.className = 'candidate-item current';
+    const isLocalPin = pinned.source === 'local-file';
+    const isCustomUrlPin = pinned.source === 'custom-url';
+    const pinSub = isLocalPin
+      ? `${pinned.fileName || pinned.title || ctx.track.title}${pinned.size ? ` · ${formatBytes(pinned.size)}` : ''}`
+      : isCustomUrlPin
+        ? pinned.url || pinned.quality || ''
+        : pinned.title || ctx.track.title;
+
     pinBar.innerHTML = `
       <div class="candidate-main">
         <div class="candidate-title">已固定音源：${escapeHtml(pinned.sourceLabel || pinned.source)}</div>
-        <div class="candidate-sub">${escapeHtml(pinned.title || ctx.track.title)}</div>
+        <div class="candidate-sub">${escapeHtml(pinSub)}</div>
       </div>
-      <button class="track-switch-btn" type="button">恢复自动</button>
+      <div class="pin-actions">
+        ${isLocalPin ? '<button class="track-switch-btn danger" data-pin-action="delete-local" type="button">删除本地</button>' : ''}
+        <button class="track-switch-btn" data-pin-action="unpin" type="button">恢复自动</button>
+      </div>
     `;
-    pinBar.querySelector('button').addEventListener('click', () => {
+    pinBar.querySelector('[data-pin-action="unpin"]')?.addEventListener('click', () => {
       engine.unpinTrack(ctx.track);
       showToast('已恢复该歌曲自动匹配音源');
+      searchSourcesForModal(sourceId, allCandidates);
+    });
+    pinBar.querySelector('[data-pin-action="delete-local"]')?.addEventListener('click', async () => {
+      await engine.deleteLocalBindingForTrack(ctx.track);
+      showToast('已删除该歌曲的本地音频文件');
       searchSourcesForModal(sourceId, allCandidates);
     });
     els.sourceCandidatesList.appendChild(pinBar);
@@ -1111,6 +1146,124 @@ function bindUIEvents() {
     });
   });
 
+  // Custom local audio file & direct URL binding inside Switch Source modal
+  if (els.bindLocalFileBtn && els.localAudioFileInput) {
+    els.bindLocalFileBtn.addEventListener('click', () => {
+      els.localAudioFileInput.value = '';
+      els.localAudioFileInput.click();
+    });
+
+    els.localAudioFileInput.addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      const ctx = state.sourceModalTrack;
+      if (!file || !ctx) return;
+
+      const labelEl = els.bindLocalFileBtn.querySelector('.btn-local-label');
+      els.bindLocalFileBtn.disabled = true;
+      if (labelEl) labelEl.textContent = '正在写入本机浏览器存储…';
+
+      try {
+        const cand = await engine.pinLocalAudioFile(ctx.track, file);
+        els.sourceModal.classList.add('hidden');
+        if (engine.currentTrackIndex !== ctx.trackIndex) {
+          await engine.playIndex(ctx.trackIndex, { forcedCandidate: cand });
+        } else {
+          await engine.switchCandidate(cand);
+        }
+        showToast(`已导入本地音频并永久绑定：${file.name}（${formatBytes(file.size)}）`, 3200);
+      } catch (err) {
+        showToast(err?.message || '导入本地音频失败，请确认文件格式有效', 3400);
+      } finally {
+        els.bindLocalFileBtn.disabled = false;
+        if (labelEl) labelEl.textContent = '导入本地音频文件（MP3 / M4A / FLAC）';
+      }
+    });
+  }
+
+  const handleBindCustomUrl = async () => {
+    const ctx = state.sourceModalTrack;
+    if (!ctx || !els.customAudioUrlInput) return;
+    const rawUrl = els.customAudioUrlInput.value.trim();
+    if (!rawUrl) {
+      showToast('请先粘贴音频直链（以 http:// 或 https:// 开头）');
+      els.customAudioUrlInput.focus();
+      return;
+    }
+    try {
+      const cand = engine.pinCustomAudioUrl(ctx.track, rawUrl);
+      els.sourceModal.classList.add('hidden');
+      if (engine.currentTrackIndex !== ctx.trackIndex) {
+        await engine.playIndex(ctx.trackIndex, { forcedCandidate: cand });
+      } else {
+        await engine.switchCandidate(cand);
+      }
+      showToast('已绑定自定义直链并永久记住');
+    } catch (err) {
+      showToast(err?.message || '直链格式无效', 3200);
+    }
+  };
+
+  if (els.bindCustomUrlBtn) {
+    els.bindCustomUrlBtn.addEventListener('click', handleBindCustomUrl);
+  }
+  if (els.customAudioUrlInput) {
+    els.customAudioUrlInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        handleBindCustomUrl();
+      }
+    });
+  }
+
+  // Settings modal: Local Audio Library Manager
+  const renderLocalAudioLibrary = async () => {
+    if (!els.localAudioList || !els.localAudioSummary) return;
+    const items = await listLocalAudios();
+    const totalBytes = items.reduce((sum, it) => sum + (it.size || 0), 0);
+    els.localAudioSummary.textContent = `${items.length} 首 · ${formatBytes(totalBytes)}`;
+    if (els.clearLocalAudiosBtn) {
+      els.clearLocalAudiosBtn.classList.toggle('hidden', items.length === 0);
+    }
+    els.localAudioList.innerHTML = '';
+
+    if (!items.length) {
+      els.localAudioList.innerHTML =
+        '<p class="field-hint">暂未导入本地音频。单曲点「换源」即可把下载好的 MP3 / M4A / FLAC 存到本机浏览器。</p>';
+      return;
+    }
+
+    for (const item of items) {
+      const row = document.createElement('div');
+      row.className = 'local-library-item';
+      row.innerHTML = `
+        <div class="local-library-meta">
+          <div class="local-library-name">${escapeHtml(item.title)}${item.artist ? ` — ${escapeHtml(item.artist)}` : ''}</div>
+          <div class="local-library-sub">${escapeHtml(item.fileName)} · ${formatBytes(item.size)}</div>
+        </div>
+        <button class="track-switch-btn danger" type="button">删除</button>
+      `;
+      row.querySelector('button').addEventListener('click', async () => {
+        await deleteLocalAudio(item.trackKey);
+        engine.unpinTrackKey(item.trackKey);
+        await renderLocalAudioLibrary();
+        showToast(`已删除本地音频：${item.title}`);
+      });
+      els.localAudioList.appendChild(row);
+    }
+  };
+
+  if (els.clearLocalAudiosBtn) {
+    els.clearLocalAudiosBtn.addEventListener('click', async () => {
+      const items = await listLocalAudios();
+      await clearAllLocalAudios();
+      for (const it of items) {
+        engine.unpinTrackKey(it.trackKey);
+      }
+      await renderLocalAudioLibrary();
+      showToast('已清空所有本地音频文件');
+    });
+  }
+
   // Preferences modal
   const checkWorkerVersion = async () => {
     if (!els.modalWorkerVersion) return;
@@ -1136,6 +1289,7 @@ function bindUIEvents() {
     initSettingsUI();
     els.settingsModal.classList.remove('hidden');
     checkWorkerVersion();
+    renderLocalAudioLibrary();
   };
   els.settingsBtn.addEventListener('click', openSettings);
 

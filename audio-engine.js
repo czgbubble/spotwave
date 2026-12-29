@@ -11,6 +11,12 @@
  */
 
 import { resolveTrackAudio, fetchTrackArtwork } from './spotify-client.js';
+import {
+  saveLocalAudio,
+  getLocalAudioPlayback,
+  deleteLocalAudio,
+  formatBytes,
+} from './local-audio-store.js';
 
 const CACHE_TTL_MS = 25 * 60 * 1000;
 const PINNED_SOURCES_KEY = 'spotwave_pinned_sources_v1';
@@ -41,7 +47,13 @@ function savePinnedSources(map) {
 
 function isUrlLongLived(candidate) {
   if (!candidate?.url) return false;
-  if (candidate.source === 'jiosaavn' || candidate.source === 'audius' || candidate.source === 'itunes-preview') {
+  if (candidate.source === 'local-file') return false; // Always reload live blob: URL from IndexedDB after page reload
+  if (
+    candidate.source === 'custom-url' ||
+    candidate.source === 'jiosaavn' ||
+    candidate.source === 'audius' ||
+    candidate.source === 'itunes-preview'
+  ) {
     return !candidate.url.includes('/api/stream?');
   }
   return false;
@@ -168,11 +180,15 @@ export class SpotWaveAudioEngine extends EventTarget {
       durationSec: Number(candidate.durationSec || 0),
       quality: candidate.quality || '',
       mime: candidate.mime || '',
+      fileName: candidate.fileName || '',
+      size: Number(candidate.size || 0),
       isHls: Boolean(candidate.isHls),
       isPreview: Boolean(candidate.isPreview),
+      isLocal: Boolean(candidate.isLocal),
       cover: candidate.cover || '',
-      url: candidate.url,
-      directUrl: candidate.directUrl || candidate.url,
+      // Never persist ephemeral blob: URLs in localStorage; reload from IndexedDB on next session
+      url: candidate.source === 'local-file' ? '' : candidate.url,
+      directUrl: candidate.source === 'local-file' ? '' : (candidate.directUrl || candidate.url),
       pinnedAt: Date.now(),
       cachedAt: Date.now(),
     };
@@ -198,6 +214,82 @@ export class SpotWaveAudioEngine extends EventTarget {
       });
     }
     this._emit('trackresolved', { track, resolution: this.resolvedCache.get(key) });
+  }
+
+  async pinLocalAudioFile(track, file) {
+    if (!track || !file) throw new Error('请选择有效的音频文件');
+    const key = this._trackKey(track);
+    const saved = await saveLocalAudio(key, file, {
+      title: track.title,
+      artist: track.artist,
+      durationMs: track.durationMs,
+    });
+    const candidate = {
+      url: saved.url,
+      directUrl: saved.url,
+      title: track.title || saved.title,
+      artist: track.artist || saved.artist,
+      fileName: saved.fileName,
+      size: saved.size,
+      durationSec: saved.durationSec,
+      source: 'local-file',
+      sourceLabel: '本地音频',
+      quality: `${saved.quality} · ${formatBytes(saved.size)}`,
+      mime: saved.mime,
+      isHls: false,
+      isPreview: false,
+      isLocal: true,
+    };
+    this.pinCandidate(track, candidate);
+    return candidate;
+  }
+
+  pinCustomAudioUrl(track, rawUrl) {
+    const cleaned = String(rawUrl || '').trim();
+    let parsed;
+    try {
+      parsed = new URL(cleaned);
+    } catch {
+      throw new Error('请输入有效的 http:// 或 https:// 音频直链');
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error('仅支持 http:// 或 https:// 音频直链');
+    }
+    const isHls = this._isHlsUrl(cleaned);
+    const hostLabel = parsed.hostname.replace(/^www\./i, '');
+    const candidate = {
+      url: cleaned,
+      directUrl: cleaned,
+      title: track.title || hostLabel,
+      artist: track.artist || '',
+      durationSec: Math.round(Number(track.durationMs || 0) / 1000) || 0,
+      source: 'custom-url',
+      sourceLabel: '自定义直链',
+      quality: isHls ? 'HLS 直链' : hostLabel,
+      mime: isHls ? 'application/vnd.apple.mpegurl' : 'audio/mpeg',
+      isHls,
+      isPreview: false,
+      isLocal: false,
+    };
+    this.pinCandidate(track, candidate);
+    return candidate;
+  }
+
+  async deleteLocalBindingForTrack(track) {
+    if (!track) return;
+    const key = this._trackKey(track);
+    await deleteLocalAudio(key);
+    this.unpinTrack(track);
+  }
+
+  unpinTrackKey(trackKey) {
+    if (!trackKey) return;
+    if (this.pinnedSources[trackKey]) {
+      delete this.pinnedSources[trackKey];
+      savePinnedSources(this.pinnedSources);
+    }
+    this.resolvedCache.delete(trackKey);
+    this._emit('trackresolved', { track: null, resolution: null });
   }
 
   unpinTrack(track) {
@@ -232,7 +324,7 @@ export class SpotWaveAudioEngine extends EventTarget {
     if (!track) return null;
     const key = this._trackKey(track);
     const entry = this.resolvedCache.get(key);
-    if (entry && Date.now() - entry.ts <= CACHE_TTL_MS) {
+    if (entry && (entry.best?.isLocal || Date.now() - entry.ts <= CACHE_TTL_MS)) {
       return entry;
     }
     if (entry) this.resolvedCache.delete(key);
@@ -268,7 +360,58 @@ export class SpotWaveAudioEngine extends EventTarget {
     }
 
     const promise = (async () => {
-      // If user pinned a specific source for this track, re-resolve fresh URL from that exact source first
+      // 1) Local audio file pinned in IndexedDB (instant, offline, zero network)
+      if (pinned?.source === 'local-file') {
+        try {
+          const localRec = await getLocalAudioPlayback(key);
+          if (localRec?.url) {
+            const localCand = {
+              url: localRec.url,
+              directUrl: localRec.url,
+              title: track.title || localRec.title,
+              artist: track.artist || localRec.artist,
+              fileName: localRec.fileName,
+              size: localRec.size,
+              durationSec: localRec.durationSec,
+              source: 'local-file',
+              sourceLabel: '本地音频',
+              quality: `${localRec.quality} · ${formatBytes(localRec.size)}`,
+              mime: localRec.mime,
+              isHls: false,
+              isPreview: false,
+              isLocal: true,
+            };
+            const entry = {
+              ts: Date.now(),
+              best: localCand,
+              candidates: [localCand],
+              activeCandidateIdx: 0,
+            };
+            this.resolvedCache.set(key, entry);
+            this._emit('trackresolved', { track, resolution: entry });
+            return entry;
+          }
+        } catch {
+          // Fall through if IndexedDB entry was cleared externally
+        }
+        delete this.pinnedSources[key];
+        savePinnedSources(this.pinnedSources);
+      }
+
+      // 2) Custom direct audio URL pinned by user (never expires unless remote host removes it)
+      if (pinned?.source === 'custom-url' && pinned.url) {
+        const entry = {
+          ts: Date.now(),
+          best: pinned,
+          candidates: [pinned],
+          activeCandidateIdx: 0,
+        };
+        this.resolvedCache.set(key, entry);
+        this._emit('trackresolved', { track, resolution: entry });
+        return entry;
+      }
+
+      // 3) Online source pinned by user: re-resolve fresh URL from that exact source first
       if (pinned?.source) {
         const pinnedRes = await resolveTrackAudio(track, { source: pinned.source, allCandidates: false });
         if (pinnedRes?.found && pinnedRes.candidates?.length) {

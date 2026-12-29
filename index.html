@@ -31,7 +31,7 @@
       <div class="brand">
         <img src="./icons/icon.svg" alt="SpotWave" class="brand-logo" width="32" height="32" />
         <div class="brand-text">
-          <span class="brand-name">SpotWave <span id="app-version-tag" class="version-tag">v2.4.0</span></span>
+          <span class="brand-name">SpotWave <span id="app-version-tag" class="version-tag">v2.5.0</span></span>
           <span class="brand-sub">手机后台播放 · 免费多音源</span>
         </div>
       </div>
@@ -437,9 +437,22 @@
           </ul>
         </div>
 
+        <div class="local-library-box">
+          <div class="local-library-head">
+            <div>
+              <h3>已导入本地音频</h3>
+              <span id="local-audio-summary" class="local-library-summary">0 首 · 0 B</span>
+            </div>
+            <button id="btn-clear-local-audios" class="btn-secondary btn-xs hidden" type="button">全部清空</button>
+          </div>
+          <div id="local-audio-list" class="local-library-list">
+            <p class="field-hint">暂未导入本地音频。单曲点「换源」即可把下载好的 MP3 / M4A / FLAC 存到本机浏览器。</p>
+          </div>
+        </div>
+
         <div class="version-box">
           <div class="version-info-row">
-            <span>前端版本：<strong id="modal-app-version">v2.4.0</strong></span>
+            <span>前端版本：<strong id="modal-app-version">v2.5.0</strong></span>
             <span>后端服务：<strong id="modal-worker-version">检测中…</strong></span>
           </div>
           <button id="btn-force-refresh" class="btn-secondary btn-compact" type="button">
@@ -459,6 +472,32 @@
       </div>
       <div class="modal-body">
         <p id="source-modal-track" class="source-modal-track"></p>
+
+        <div class="custom-source-box">
+          <div class="custom-source-head">
+            <span class="custom-source-title">自定义音源（永久记住 · 离线/跨刷新有效）</span>
+          </div>
+          <input id="local-audio-file-input" type="file" accept="audio/*,.mp3,.m4a,.flac,.wav,.aac,.ogg" hidden />
+          <button id="btn-bind-local-file" class="btn-local-upload" type="button">
+            <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="17 8 12 3 7 8" />
+              <line x1="12" y1="3" x2="12" y2="15" />
+            </svg>
+            <span class="btn-local-label">导入本地音频文件（MP3 / M4A / FLAC）</span>
+          </button>
+          <div class="custom-url-row">
+            <input
+              id="custom-audio-url-input"
+              type="url"
+              inputmode="url"
+              placeholder="或粘贴音频直链 https://.../song.mp3"
+              aria-label="自定义音频直链"
+            />
+            <button id="btn-bind-custom-url" class="btn-secondary btn-xs" type="button">绑定直链</button>
+          </div>
+        </div>
+
         <div id="source-filter-pills" class="source-filter-pills"></div>
         <div id="source-candidates-list" class="candidate-list"></div>
       </div>
