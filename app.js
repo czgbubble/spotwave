@@ -22,7 +22,7 @@ import {
 } from './local-audio-store.js';
 import { SpotWaveAudioEngine } from './audio-engine.js';
 
-const APP_VERSION = 'v2.7.2';
+const APP_VERSION = 'v2.7.3';
 const FAVORITES_PLAYLIST_ID = 'local_favorites';
 const PLAYLISTS_STORAGE_KEY = 'spotwave_playlists_v1';
 const ACTIVE_PLAYLIST_KEY = 'spotwave_active_playlist_v1';
@@ -30,6 +30,7 @@ const RENDER_PAGE_SIZE = 120;
 
 const audioEl = document.getElementById('audio-engine');
 const engine = new SpotWaveAudioEngine(audioEl);
+let triggerOnlineSearch = null;
 
 const state = {
   playlists: loadSavedPlaylists(),
@@ -720,21 +721,126 @@ function renderActivePlaylist() {
   renderTrackList(pl);
 }
 
+function normalizeFilterText(str) {
+  return String(str || '')
+    .normalize('NFKC')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[\u00a0\u3000]+/g, ' ')
+    .trim();
+}
+
+function compactFilterText(str) {
+  return normalizeFilterText(str).replace(/[^\p{L}\p{N}]+/gu, '');
+}
+
+function trackMatchesQuery(track, rawQuery, extraText = '') {
+  const normQ = normalizeFilterText(rawQuery);
+  if (!normQ) return true;
+  const tokens = normQ.split(/\s+/).filter(Boolean);
+  const haystackRaw = `${track?.title || ''} ${track?.artist || ''} ${track?.album || ''} ${extraText}`;
+  const haystackNorm = normalizeFilterText(haystackRaw);
+  const haystackCompact = compactFilterText(haystackRaw);
+  return tokens.every((tok) => {
+    if (haystackNorm.includes(tok)) return true;
+    const tokCompact = tok.replace(/[^\p{L}\p{N}]+/gu, '');
+    return tokCompact ? haystackCompact.includes(tokCompact) : false;
+  });
+}
+
 function renderTrackList(pl) {
-  const q = state.filterQuery.trim().toLowerCase();
+  const q = state.filterQuery.trim();
   const tracks = pl.tracks || [];
   const filtered = tracks
-    .map((track, origIdx) => ({ track, origIdx }))
-    .filter(({ track }) => {
+    .map((track, origIdx) => {
+      const pinned = engine.getPinnedCandidate(track);
+      const cached = engine.getCachedResolution(track);
+      const activeCand = cached ? cached.candidates[cached.activeCandidateIdx] || cached.best : pinned;
+      return { track, origIdx, pinned, activeCand };
+    })
+    .filter(({ track, activeCand }) => {
       if (!q) return true;
-      return (
-        (track.title || '').toLowerCase().includes(q) ||
-        (track.artist || '').toLowerCase().includes(q)
-      );
+      return trackMatchesQuery(track, q, activeCand?.sourceLabel || '');
     });
 
   els.tracklistCountLabel.textContent = q ? `匹配 ${filtered.length} / ${tracks.length} 首` : `共 ${tracks.length} 首`;
   els.trackList.innerHTML = '';
+
+  if (q && !filtered.length) {
+    const emptyBox = document.createElement('div');
+    emptyBox.className = 'tracklist-empty-filter';
+
+    const titleP = document.createElement('p');
+    titleP.className = 'empty-filter-title';
+    titleP.textContent = `当前歌单里没有找到「${q}」`;
+    emptyBox.appendChild(titleP);
+
+    // Check if the query exists in any other saved playlist
+    const otherHits = [];
+    for (const otherPl of state.playlists) {
+      if (otherPl.id === pl.id) continue;
+      const cnt = (otherPl.tracks || []).filter((t) => trackMatchesQuery(t, q)).length;
+      if (cnt > 0) otherHits.push({ pl: otherPl, count: cnt });
+    }
+
+    if (otherHits.length) {
+      const otherWrap = document.createElement('div');
+      otherWrap.className = 'empty-filter-others';
+      for (const hit of otherHits.slice(0, 3)) {
+        const jumpBtn = document.createElement('button');
+        jumpBtn.type = 'button';
+        jumpBtn.className = 'btn-secondary btn-xs';
+        jumpBtn.textContent = `在「${hit.pl.name}」找到 ${hit.count} 首 · 点此切换`;
+        jumpBtn.addEventListener('click', () => {
+          state.activePlaylistId = hit.pl.id;
+          state.renderLimit = RENDER_PAGE_SIZE;
+          savePlaylists();
+          if (engine.playlist?.id !== hit.pl.id) {
+            engine.loadPlaylist(hit.pl, { autoPlay: false });
+          }
+          renderSavedPlaylists();
+          renderActivePlaylist();
+        });
+        otherWrap.appendChild(jumpBtn);
+      }
+      emptyBox.appendChild(otherWrap);
+    }
+
+    const hintP = document.createElement('p');
+    hintP.className = 'empty-filter-hint';
+    hintP.textContent = '提示：这里的输入框只筛选当前歌单内已有的歌曲。想搜新歌加进来，请点下面按钮。';
+    emptyBox.appendChild(hintP);
+
+    const actions = document.createElement('div');
+    actions.className = 'empty-filter-actions';
+
+    const onlineBtn = document.createElement('button');
+    onlineBtn.type = 'button';
+    onlineBtn.className = 'btn-primary btn-xs';
+    onlineBtn.textContent = `去全曲库搜索「${q}」并加入`;
+    onlineBtn.addEventListener('click', () => {
+      if (typeof triggerOnlineSearch === 'function') {
+        triggerOnlineSearch(q, pl.id);
+      }
+    });
+    actions.appendChild(onlineBtn);
+
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'btn-secondary btn-xs';
+    clearBtn.textContent = '清空筛选';
+    clearBtn.addEventListener('click', () => {
+      state.filterQuery = '';
+      if (els.trackFilterInput) els.trackFilterInput.value = '';
+      renderTrackList(pl);
+    });
+    actions.appendChild(clearBtn);
+
+    emptyBox.appendChild(actions);
+    els.trackList.appendChild(emptyBox);
+    return;
+  }
 
   const curPlMatches = engine.playlist?.id === pl.id;
   const activeTrackIdx = curPlMatches ? engine.currentTrackIndex : -1;
@@ -744,11 +850,8 @@ function renderTrackList(pl) {
   const visibleItems = filtered.slice(0, limit);
   const frag = document.createDocumentFragment();
 
-  for (const { track, origIdx } of visibleItems) {
+  for (const { track, origIdx, pinned, activeCand } of visibleItems) {
     const isActive = origIdx === activeTrackIdx;
-    const pinned = engine.getPinnedCandidate(track);
-    const cached = engine.getCachedResolution(track);
-    const activeCand = cached ? cached.candidates[cached.activeCandidateIdx] || cached.best : pinned;
     const liked = isTrackLiked(track);
 
     const row = document.createElement('div');
@@ -1276,11 +1379,13 @@ function bindUIEvents() {
     showToast('已从本地移除歌单');
   });
 
-  els.trackFilterInput.addEventListener('input', (e) => {
+  const handleFilterChange = (e) => {
     state.filterQuery = e.target.value;
     const pl = getActivePlaylist();
     if (pl) renderTrackList(pl);
-  });
+  };
+  els.trackFilterInput.addEventListener('input', handleFilterChange);
+  els.trackFilterInput.addEventListener('search', handleFilterChange);
 
   // Jump / locate currently playing track in its playlist (auto-switches playlist, clears filter & expands chunked list)
   const jumpToCurrentTrackInList = () => {
@@ -2001,41 +2106,51 @@ function bindUIEvents() {
     });
   }
 
-  if (els.songSearchForm) {
-    els.songSearchForm.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const q = String(els.songSearchInput?.value || '').trim();
-      if (!q) {
-        showToast('请输入歌名或歌手');
-        els.songSearchInput?.focus();
-        return;
-      }
+  const runOnlineSearch = async (rawQuery) => {
+    const q = String(rawQuery || '').trim();
+    if (!q) {
+      showToast('请输入歌名或歌手');
+      els.songSearchInput?.focus();
+      return;
+    }
 
-      const btn = els.songSearchSubmitBtn;
-      if (btn) {
-        btn.disabled = true;
-        btn.querySelector('.btn-label').textContent = '搜索中';
-        btn.querySelector('.spinner').classList.remove('hidden');
-      }
+    const btn = els.songSearchSubmitBtn;
+    if (btn) {
+      btn.disabled = true;
+      btn.querySelector('.btn-label').textContent = '搜索中';
+      btn.querySelector('.spinner').classList.remove('hidden');
+    }
+    if (els.searchResultsList) {
+      els.searchResultsList.innerHTML = '<p class="field-hint">正在搜索全网曲库…</p>';
+    }
+
+    try {
+      const res = await searchSongs(q, 20);
+      state.searchResults = Array.isArray(res?.tracks) ? res.tracks : [];
+      renderSearchResults();
+    } catch (err) {
       if (els.searchResultsList) {
-        els.searchResultsList.innerHTML = '<p class="field-hint">正在搜索全网曲库…</p>';
+        els.searchResultsList.innerHTML = `<p class="field-hint err">${escapeHtml(err?.message || '搜索失败，请稍后重试')}</p>`;
       }
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.querySelector('.btn-label').textContent = '搜索';
+        btn.querySelector('.spinner').classList.add('hidden');
+      }
+    }
+  };
 
-      try {
-        const res = await searchSongs(q, 20);
-        state.searchResults = Array.isArray(res?.tracks) ? res.tracks : [];
-        renderSearchResults();
-      } catch (err) {
-        if (els.searchResultsList) {
-          els.searchResultsList.innerHTML = `<p class="field-hint err">${escapeHtml(err?.message || '搜索失败，请稍后重试')}</p>`;
-        }
-      } finally {
-        if (btn) {
-          btn.disabled = false;
-          btn.querySelector('.btn-label').textContent = '搜索';
-          btn.querySelector('.spinner').classList.add('hidden');
-        }
-      }
+  triggerOnlineSearch = (query, preferredPlaylistId = '') => {
+    openSearchModal(preferredPlaylistId);
+    if (els.songSearchInput) els.songSearchInput.value = query || '';
+    if (query) runOnlineSearch(query);
+  };
+
+  if (els.songSearchForm) {
+    els.songSearchForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      runOnlineSearch(els.songSearchInput?.value || '');
     });
   }
 
