@@ -22,7 +22,7 @@ import {
 } from './local-audio-store.js';
 import { SpotWaveAudioEngine } from './audio-engine.js';
 
-const APP_VERSION = 'v2.7.0';
+const APP_VERSION = 'v2.7.1';
 const FAVORITES_PLAYLIST_ID = 'local_favorites';
 const PLAYLISTS_STORAGE_KEY = 'spotwave_playlists_v1';
 const ACTIVE_PLAYLIST_KEY = 'spotwave_active_playlist_v1';
@@ -96,6 +96,7 @@ const els = {
   miniCover: document.getElementById('mini-cover'),
   miniTitle: document.getElementById('mini-title'),
   miniSubtitle: document.getElementById('mini-subtitle'),
+  miniLocateBtn: document.getElementById('btn-mini-locate'),
   miniPlayBtn: document.getElementById('btn-mini-play'),
   miniIconPlay: document.getElementById('mini-icon-play'),
   miniIconPause: document.getElementById('mini-icon-pause'),
@@ -105,6 +106,7 @@ const els = {
   playerSheet: document.getElementById('player-sheet'),
   sheetAmbient: document.getElementById('sheet-ambient-bg'),
   closeSheetBtn: document.getElementById('btn-close-sheet'),
+  sheetPlaylistJumpBtn: document.getElementById('btn-sheet-playlist-jump'),
   sheetPlaylistName: document.getElementById('sheet-playlist-name'),
   sheetSourceTopBtn: document.getElementById('btn-sheet-source-top'),
   stageArtworkView: document.getElementById('stage-artwork-view'),
@@ -128,6 +130,7 @@ const els = {
   nextBtn: document.getElementById('btn-next'),
   repeatBtn: document.getElementById('btn-repeat'),
   repeatOneBadge: document.getElementById('repeat-one-badge'),
+  sheetLocateBtn: document.getElementById('btn-sheet-locate'),
   toggleLyricsBtn: document.getElementById('btn-toggle-lyrics'),
   openSourceModalBtn: document.getElementById('btn-open-source-modal'),
   openSleepModalBtn: document.getElementById('btn-open-sleep-modal'),
@@ -1279,11 +1282,81 @@ function bindUIEvents() {
     if (pl) renderTrackList(pl);
   });
 
+  // Jump / locate currently playing track in its playlist (auto-switches playlist, clears filter & expands chunked list)
+  const jumpToCurrentTrackInList = () => {
+    const track = engine.currentTrack;
+    const playingPl = engine.playlist;
+    if (!track || !playingPl) {
+      showToast('当前没有正在播放的歌曲');
+      return;
+    }
+
+    let targetPl = state.playlists.find((p) => p.id === playingPl.id) || null;
+    let targetIdx = engine.currentTrackIndex;
+
+    if (!targetPl) {
+      // Fallback for search preview tracks: locate in any saved playlist if already added
+      const idKey = getTrackIdentity(track);
+      const taKey = getTrackTitleArtistKey(track);
+      for (const pl of state.playlists) {
+        const foundIdx = (pl.tracks || []).findIndex(
+          (t) => getTrackIdentity(t) === idKey || getTrackTitleArtistKey(t) === taKey
+        );
+        if (foundIdx >= 0) {
+          targetPl = pl;
+          targetIdx = foundIdx;
+          break;
+        }
+      }
+    }
+
+    if (!targetPl || targetIdx < 0) {
+      showToast('当前曲目来自临时试听，不在本地歌单列表中');
+      return;
+    }
+
+    // Close full-screen sheet & modals so the playlist row is visible
+    els.playerSheet.classList.add('hidden');
+    document.body.style.overflow = '';
+
+    // Switch to the track's playlist, clear active filter, and expand renderLimit past targetIdx
+    state.activePlaylistId = targetPl.id;
+    state.filterQuery = '';
+    if (els.trackFilterInput) els.trackFilterInput.value = '';
+    if (targetIdx >= state.renderLimit) {
+      state.renderLimit = targetIdx + 40;
+    }
+    savePlaylists();
+    renderSavedPlaylists();
+    renderActivePlaylist();
+
+    requestAnimationFrame(() => {
+      const row = els.trackList?.querySelector(`.track-row[data-index="${targetIdx}"]`);
+      if (row) {
+        row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        row.classList.remove('locate-flash');
+        void row.offsetWidth;
+        row.classList.add('locate-flash');
+      }
+    });
+    showToast(`已定位到第 ${targetIdx + 1} 首：${track.title}`);
+  };
+
   // Mini player
   els.expandPlayerBtn.addEventListener('click', () => {
     els.playerSheet.classList.remove('hidden');
     document.body.style.overflow = 'hidden';
   });
+
+  if (els.miniLocateBtn) {
+    els.miniLocateBtn.addEventListener('click', jumpToCurrentTrackInList);
+  }
+  if (els.sheetLocateBtn) {
+    els.sheetLocateBtn.addEventListener('click', jumpToCurrentTrackInList);
+  }
+  if (els.sheetPlaylistJumpBtn) {
+    els.sheetPlaylistJumpBtn.addEventListener('click', jumpToCurrentTrackInList);
+  }
 
   els.miniPlayBtn.addEventListener('click', () => engine.togglePlayPause());
   els.miniNextBtn.addEventListener('click', () => engine.next());
