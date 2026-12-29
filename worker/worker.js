@@ -50,10 +50,10 @@ export default {
           {
             ok: true,
             service: 'spotwave-worker',
-            version: '2.2.0',
+            version: '2.3.0',
             whitelist: Array.from(ALLOWED_ORIGINS),
             sources: ['netease', 'kuwo', 'kugou', 'jiosaavn', 'soundcloud', 'audius'],
-            features: ['spotify-embed', 'resolve-6-sources', 'discover-trending', 'recommend-personal'],
+            features: ['spotify-embed', 'resolve-6-sources', 'discover-trending', 'recommend-personal', 'track-search'],
             ts: Date.now(),
           },
           200,
@@ -87,6 +87,16 @@ export default {
         }
         const data = await fetchSpotifyPublic(rawUrl.trim());
         return jsonResponse(data, 200, { ...cors, 'Cache-Control': 'public, max-age=300' });
+      }
+
+      if (path === '/api/search') {
+        const q = (url.searchParams.get('q') || '').trim();
+        const limit = Math.min(30, Math.max(5, Number(url.searchParams.get('limit') || 20)));
+        if (!q) {
+          return jsonResponse({ error: '请输入要搜索的歌名或歌手 (q)' }, 400, cors);
+        }
+        const data = await searchTracksCatalog(q, limit);
+        return jsonResponse(data, 200, { ...cors, 'Cache-Control': 'public, max-age=120' });
       }
 
       if (path === '/api/discover') {
@@ -1865,6 +1875,133 @@ async function generatePersonalRecommendations(payload) {
     subtitle: seedNames ? `根据「${seedNames}」等收藏口味发掘` : '根据你收藏的歌单智能推荐',
     cover,
     trackCount: tracks.length,
+    tracks,
+  };
+}
+
+/* =========================================================================
+ * 7. Interactive Track Catalog Search (NetEase + iTunes Parallel Merge)
+ * ========================================================================= */
+
+async function searchTracksCatalog(query, limit = 20) {
+  const cleanQ = String(query || '').trim();
+  const qNorm = normalizeText(cleanQ);
+  const qLower = cleanQ.toLowerCase();
+
+  const [neItems, itItems] = await Promise.all([
+    (async () => {
+      try {
+        const sr = await fetch('https://music.163.com/api/cloudsearch/pc', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'User-Agent': DESKTOP_UA,
+            Referer: 'https://music.163.com/',
+          },
+          body: `s=${encodeURIComponent(cleanQ)}&type=1&limit=16`,
+          signal: AbortSignal.timeout(4500),
+        });
+        if (!sr.ok) return [];
+        const sj = await sr.json();
+        const rows = Array.isArray(sj?.result?.songs) ? sj.result.songs : [];
+        return rows
+          .filter((s) => s?.name)
+          .map((s, idx) => {
+            const artist = Array.isArray(s.ar) ? s.ar.map((a) => a.name).filter(Boolean).join(', ') : '';
+            return {
+              id: makeTrackId('sr_ne', s.name, artist),
+              uri: '',
+              title: s.name,
+              artist,
+              album: s.al?.name || '',
+              durationMs: Number(s.dt || 0),
+              explicit: false,
+              previewUrl: null,
+              cover: (s.al?.picUrl || '').replace(/^http:\/\//i, 'https://'),
+              _origin: 'netease',
+              _rank: idx,
+            };
+          });
+      } catch {
+        return [];
+      }
+    })(),
+    (async () => {
+      try {
+        const r = await fetch(
+          `https://itunes.apple.com/search?term=${encodeURIComponent(cleanQ)}&media=music&entity=song&limit=14`,
+          { signal: AbortSignal.timeout(4200) }
+        );
+        if (!r.ok) return [];
+        const rows = (await r.json())?.results || [];
+        return rows
+          .filter((x) => x?.trackName)
+          .map((x, idx) => ({
+            id: makeTrackId('sr_it', x.trackName, x.artistName || ''),
+            uri: '',
+            title: x.trackName,
+            artist: x.artistName || '',
+            album: x.collectionName || '',
+            durationMs: Number(x.trackTimeMillis || 0),
+            explicit: x.trackExplicitness === 'explicit',
+            previewUrl: x.previewUrl || null,
+            cover: String(x.artworkUrl100 || '').replace('100x100bb', '600x600bb'),
+            _origin: 'itunes',
+            _rank: idx,
+          }));
+      } catch {
+        return [];
+      }
+    })(),
+  ]);
+
+  const combined = [...neItems, ...itItems];
+  const scored = combined.map((item) => {
+    const titleNorm = normalizeText(item.title);
+    const artistNorm = normalizeText(item.artist);
+    const fullNorm = `${titleNorm} ${artistNorm}`.trim();
+    let score = 30 - item._rank * 1.4;
+
+    if (titleNorm === qNorm) score += 45;
+    else if (titleNorm.includes(qNorm) || qNorm.includes(titleNorm)) score += 26;
+    if (artistNorm && qNorm.includes(artistNorm)) score += 24;
+    score += Math.round(tokenOverlap(qNorm, fullNorm) * 28);
+
+    // Demote karaoke/covers/remixes unless the user explicitly typed those keywords
+    const rawLower = `${item.title} ${item.artist}`.toLowerCase();
+    for (const bad of NO_VOCAL_WORDS) {
+      if (hasWordToken(rawLower, bad) && !hasWordToken(qLower, bad)) {
+        score -= 48;
+        break;
+      }
+    }
+    for (const bad of STRONG_VARIANT_WORDS) {
+      if (hasWordToken(rawLower, bad) && !hasWordToken(qLower, bad)) {
+        score -= 26;
+        break;
+      }
+    }
+    // Slight preference for NetEase metadata on CJK queries (often matches our primary 320k source directly)
+    if (item._origin === 'netease') score += 3;
+    return { item, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+
+  const seen = new Set();
+  const tracks = [];
+  for (const { item } of scored) {
+    const key = trackDedupeKey(item.title, item.artist);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const { _origin, _rank, ...cleanTrack } = item;
+    tracks.push(cleanTrack);
+    if (tracks.length >= limit) break;
+  }
+
+  return {
+    query: cleanQ,
+    count: tracks.length,
     tracks,
   };
 }

@@ -100,6 +100,23 @@ export async function fetchTrendingPlaylist(region = 'mix', count = 30) {
 }
 
 /**
+ * Search songs across NetEase + iTunes catalogs via the built-in Worker.
+ */
+export async function searchSongs(query, limit = 20) {
+  const cleanQ = String(query || '').trim();
+  if (!cleanQ) return { query: '', count: 0, tracks: [] };
+  const params = new URLSearchParams({ q: cleanQ, limit: String(limit) });
+  const resp = await fetch(`${WORKER_BASE_URL}/api/search?${params.toString()}`, {
+    signal: AbortSignal.timeout(12000),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(data?.error || `搜索歌曲失败（HTTP ${resp.status}）`);
+  }
+  return data;
+}
+
+/**
  * Build a personalized random recommendation playlist from the user's saved library.
  */
 export async function fetchPersonalRecommendations(savedPlaylists, count = 30) {
