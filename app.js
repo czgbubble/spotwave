@@ -22,7 +22,7 @@ import {
 } from './local-audio-store.js';
 import { SpotWaveAudioEngine } from './audio-engine.js';
 
-const APP_VERSION = 'v2.7.1';
+const APP_VERSION = 'v2.7.2';
 const FAVORITES_PLAYLIST_ID = 'local_favorites';
 const PLAYLISTS_STORAGE_KEY = 'spotwave_playlists_v1';
 const ACTIVE_PLAYLIST_KEY = 'spotwave_active_playlist_v1';

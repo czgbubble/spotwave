@@ -2295,18 +2295,19 @@ a {
 
 .song-search-form {
   display: flex;
+  flex-direction: column;
   gap: 8px;
-  margin-bottom: 10px;
+  margin-bottom: 12px;
 }
 
 .song-search-form input {
-  flex: 1;
-  min-width: 0;
+  width: 100%;
+  min-height: 44px;
   background: var(--bg-canvas);
   border: 1px solid var(--border-strong);
   border-radius: 10px;
-  padding: 9px 12px;
-  font-size: 14px;
+  padding: 10px 13px;
+  font-size: 16px;
   color: var(--text-primary);
   outline: none;
 }
@@ -2317,6 +2318,12 @@ a {
 
 .song-search-form input::placeholder {
   color: var(--text-muted);
+}
+
+.song-search-form .btn-primary {
+  width: 100%;
+  min-height: 42px;
+  font-size: 14px;
 }
 
 .search-target-bar {
@@ -2473,7 +2480,8 @@ a {
   .import-bar {
     flex-direction: column;
   }
-  .btn-primary {
+  .import-bar .btn-primary,
+  .playlist-actions .btn-play-all {
     width: 100%;
   }
   .discover-card {
