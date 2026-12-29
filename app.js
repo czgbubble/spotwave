@@ -20,9 +20,10 @@ import {
   restoreLocalAudioRecord,
   formatBytes,
 } from './local-audio-store.js';
+import { foldTraditionalToSimplified } from './zh-fold.js';
 import { SpotWaveAudioEngine } from './audio-engine.js';
 
-const APP_VERSION = 'v2.7.3';
+const APP_VERSION = 'v2.8.0';
 const FAVORITES_PLAYLIST_ID = 'local_favorites';
 const PLAYLISTS_STORAGE_KEY = 'spotwave_playlists_v1';
 const ACTIVE_PLAYLIST_KEY = 'spotwave_active_playlist_v1';
@@ -550,7 +551,7 @@ function getTrackIdentity(track) {
 }
 
 function getTrackTitleArtistKey(track) {
-  return `${String(track?.title || '').trim().toLowerCase()}::${String(track?.artist || '').trim().toLowerCase()}`;
+  return `${foldTraditionalToSimplified(String(track?.title || '')).trim().toLowerCase()}::${foldTraditionalToSimplified(String(track?.artist || '')).trim().toLowerCase()}`;
 }
 
 function getFavoritesPlaylist() {
@@ -722,10 +723,12 @@ function renderActivePlaylist() {
 }
 
 function normalizeFilterText(str) {
-  return String(str || '')
-    .normalize('NFKC')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
+  return foldTraditionalToSimplified(
+    String(str || '')
+      .normalize('NFKC')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+  )
     .toLowerCase()
     .replace(/[\u00a0\u3000]+/g, ' ')
     .trim();

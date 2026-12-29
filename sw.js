@@ -1,8 +1,9 @@
-const CACHE_NAME = 'spotwave-shell-v14';
+const CACHE_NAME = 'spotwave-shell-v15';
 const APP_SHELL = [
   './',
   './index.html',
   './styles.css',
+  './zh-fold.js',
   './spotify-client.js',
   './local-audio-store.js',
   './audio-engine.js',

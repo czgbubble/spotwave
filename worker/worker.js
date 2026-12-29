@@ -16,6 +16,8 @@
  *   - Signs `/api/stream` proxy URLs with a 4-hour HMAC-SHA256 token for iOS Safari background Range playback
  */
 
+import { foldTraditionalToSimplified } from './zh-fold.js';
+
 const ALLOWED_ORIGINS = new Set(['https://czgbubble.github.io']);
 
 const FALLBACK_SIGN_SECRET = 'sw_hmac_czgbubble_9f4c2a7e1d8b6035a2e9c41f7b0d6e3a';
@@ -50,10 +52,10 @@ export default {
           {
             ok: true,
             service: 'spotwave-worker',
-            version: '2.3.0',
+            version: '2.4.0',
             whitelist: Array.from(ALLOWED_ORIGINS),
             sources: ['netease', 'kuwo', 'kugou', 'jiosaavn', 'soundcloud', 'audius'],
-            features: ['spotify-embed', 'resolve-6-sources', 'discover-trending', 'recommend-personal', 'track-search'],
+            features: ['spotify-embed', 'resolve-6-sources', 'discover-trending', 'recommend-personal', 'track-search', 'zh-st-folding'],
             ts: Date.now(),
           },
           200,
@@ -518,7 +520,12 @@ function cleanSearchTitle(title) {
 }
 
 function normalizeText(str) {
-  return String(str || '')
+  return foldTraditionalToSimplified(
+    String(str || '')
+      .normalize('NFKC')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+  )
     .toLowerCase()
     .replace(/\(feat\.?[^)]*\)/gi, '')
     .replace(/\(ft\.?[^)]*\)/gi, '')
@@ -611,8 +618,8 @@ function scoreCandidate(cand, targetTitle, targetArtist, targetDurationSec) {
     else if (diff > 45) score -= 16;
   }
 
-  const rawCandLower = `${cand.title} ${cand.artist}`.toLowerCase();
-  const rawTargetLower = `${targetTitle} ${targetArtist}`.toLowerCase();
+  const rawCandLower = foldTraditionalToSimplified(`${cand.title} ${cand.artist}`).toLowerCase();
+  const rawTargetLower = foldTraditionalToSimplified(`${targetTitle} ${targetArtist}`).toLowerCase();
 
   // Heavy penalty for karaoke/instrumental/KTV tracks unless user explicitly searched for them
   for (const bad of NO_VOCAL_WORDS) {
@@ -1967,16 +1974,17 @@ async function searchTracksCatalog(query, limit = 20) {
     if (artistNorm && qNorm.includes(artistNorm)) score += 24;
     score += Math.round(tokenOverlap(qNorm, fullNorm) * 28);
 
-    // Demote karaoke/covers/remixes unless the user explicitly typed those keywords
-    const rawLower = `${item.title} ${item.artist}`.toLowerCase();
+    // Demote karaoke/covers/remixes unless the user explicitly typed those keywords (S/T folded)
+    const rawLower = foldTraditionalToSimplified(`${item.title} ${item.artist}`).toLowerCase();
+    const qFoldedLower = foldTraditionalToSimplified(qLower);
     for (const bad of NO_VOCAL_WORDS) {
-      if (hasWordToken(rawLower, bad) && !hasWordToken(qLower, bad)) {
+      if (hasWordToken(rawLower, bad) && !hasWordToken(qFoldedLower, bad)) {
         score -= 48;
         break;
       }
     }
     for (const bad of STRONG_VARIANT_WORDS) {
-      if (hasWordToken(rawLower, bad) && !hasWordToken(qLower, bad)) {
+      if (hasWordToken(rawLower, bad) && !hasWordToken(qFoldedLower, bad)) {
         score -= 26;
         break;
       }
