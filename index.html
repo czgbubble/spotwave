@@ -31,7 +31,7 @@
       <div class="brand">
         <img src="./icons/icon.svg" alt="SpotWave" class="brand-logo" width="32" height="32" />
         <div class="brand-text">
-          <span class="brand-name">SpotWave <span id="app-version-tag" class="version-tag">v2.5.0</span></span>
+          <span class="brand-name">SpotWave <span id="app-version-tag" class="version-tag">v2.6.0</span></span>
           <span class="brand-sub">手机后台播放 · 免费多音源</span>
         </div>
       </div>
@@ -197,6 +197,14 @@
                   </svg>
                   <span>换一批</span>
                 </button>
+                <button id="btn-export-playlist" class="btn-secondary" type="button">
+                  <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="7 10 12 15 17 10" />
+                    <line x1="12" y1="15" x2="12" y2="3" />
+                  </svg>
+                  <span>导出</span>
+                </button>
                 <button id="btn-refresh-playlist" class="btn-icon-outline" type="button" title="重新从 Spotify 同步" aria-label="刷新歌单">
                   <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                     <polyline points="23 4 23 10 17 10" />
@@ -333,9 +341,16 @@
           <h2 id="sheet-title" class="sheet-title">未播放</h2>
           <p id="sheet-artist" class="sheet-artist">—</p>
         </div>
-        <button id="btn-sheet-source-badge" class="source-badge-btn" type="button">
-          <span id="sheet-source-text">准备中</span>
-        </button>
+        <div class="sheet-meta-actions">
+          <button id="btn-sheet-like" class="sheet-like-btn" type="button" aria-label="收藏到我喜欢的音乐" title="收藏到我喜欢的音乐">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
+            </svg>
+          </button>
+          <button id="btn-sheet-source-badge" class="source-badge-btn" type="button">
+            <span id="sheet-source-text">准备中</span>
+          </button>
+        </div>
       </div>
 
       <!-- Progress Bar -->
@@ -450,9 +465,27 @@
           </div>
         </div>
 
+        <div class="backup-box">
+          <div class="local-library-head">
+            <div>
+              <h3>完整备份与换浏览器恢复</h3>
+              <span id="backup-summary" class="local-library-summary">包含所有歌单、每首固定音源、直链与本地音频</span>
+            </div>
+          </div>
+          <label class="checkbox-row">
+            <input id="chk-backup-include-local" type="checkbox" checked />
+            <span id="backup-local-label">打包本地音频文件本体（换浏览器/换机免重导）</span>
+          </label>
+          <div class="backup-actions">
+            <button id="btn-export-backup" class="btn-primary btn-xs" type="button">导出完整备份 (.json)</button>
+            <input id="backup-file-input" type="file" accept=".json,application/json" hidden />
+            <button id="btn-import-backup" class="btn-secondary btn-xs" type="button">从备份恢复</button>
+          </div>
+        </div>
+
         <div class="version-box">
           <div class="version-info-row">
-            <span>前端版本：<strong id="modal-app-version">v2.5.0</strong></span>
+            <span>前端版本：<strong id="modal-app-version">v2.6.0</strong></span>
             <span>后端服务：<strong id="modal-worker-version">检测中…</strong></span>
           </div>
           <button id="btn-force-refresh" class="btn-secondary btn-compact" type="button">
@@ -500,6 +533,43 @@
 
         <div id="source-filter-pills" class="source-filter-pills"></div>
         <div id="source-candidates-list" class="candidate-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Export Playlist & Backup Modal -->
+  <div id="export-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="export-modal-title">
+    <div class="modal-sheet modal-sheet-sm">
+      <div class="modal-header">
+        <h2 id="export-modal-title">导出与备份</h2>
+        <button class="modal-close-btn" data-close-modal="export-modal" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="export-modal-playlist-name" class="source-modal-track"></p>
+
+        <div class="export-group">
+          <div class="export-group-title">① 导出给 Spotify 使用（歌单搬家）</div>
+          <button id="btn-export-spotify-csv" class="export-option-card" type="button">
+            <div class="export-opt-title">下载 Spotify CSV 文件</div>
+            <div class="export-opt-desc">标准 Exportify 格式，可上传到 TuneMyMusic / Soundiiz 转入 Spotify，也可重新导回本页</div>
+          </button>
+          <button id="btn-copy-spotify-text" class="export-option-card" type="button">
+            <div class="export-opt-title">一键复制纯文本歌单（歌名 - 歌手）</div>
+            <div class="export-opt-desc">手机上最方便：直接粘贴到 TuneMyMusic / Soundiiz 的「自由文本」导入 Spotify</div>
+          </button>
+        </div>
+
+        <div class="export-group">
+          <div class="export-group-title">② 换浏览器 / 换手机完整迁移（含音源调教）</div>
+          <button id="btn-export-backup-quick" class="export-option-card accent" type="button">
+            <div class="export-opt-title">导出 SpotWave 完整备份 (.json)</div>
+            <div class="export-opt-desc">保存全部歌单、❤️ 喜欢、每首歌固定的在线源 / 直链 + 本地音频文件，新浏览器一键恢复</div>
+          </button>
+          <button id="btn-import-backup-quick" class="export-option-card" type="button">
+            <div class="export-opt-title">从备份文件恢复（导入 .json）</div>
+            <div class="export-opt-desc">在新浏览器里恢复之前导出的歌单、固定音源与本地音频</div>
+          </button>
+        </div>
       </div>
     </div>
   </div>

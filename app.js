@@ -15,11 +15,14 @@ import {
   listLocalAudios,
   deleteLocalAudio,
   clearAllLocalAudios,
+  exportAllLocalAudiosWithData,
+  restoreLocalAudioRecord,
   formatBytes,
 } from './local-audio-store.js';
 import { SpotWaveAudioEngine } from './audio-engine.js';
 
-const APP_VERSION = 'v2.5.0';
+const APP_VERSION = 'v2.6.0';
+const FAVORITES_PLAYLIST_ID = 'local_favorites';
 const PLAYLISTS_STORAGE_KEY = 'spotwave_playlists_v1';
 const ACTIVE_PLAYLIST_KEY = 'spotwave_active_playlist_v1';
 const RENDER_PAGE_SIZE = 120;
@@ -76,6 +79,7 @@ const els = {
   playAllBtn: document.getElementById('btn-play-all'),
   shuffleAllBtn: document.getElementById('btn-shuffle-all'),
   rerollPlaylistBtn: document.getElementById('btn-reroll-playlist'),
+  exportPlaylistBtn: document.getElementById('btn-export-playlist'),
   refreshPlaylistBtn: document.getElementById('btn-refresh-playlist'),
   deletePlaylistBtn: document.getElementById('btn-delete-playlist'),
   trackFilterInput: document.getElementById('track-filter-input'),
@@ -105,6 +109,7 @@ const els = {
   sheetCover: document.getElementById('sheet-cover'),
   sheetTitle: document.getElementById('sheet-title'),
   sheetArtist: document.getElementById('sheet-artist'),
+  sheetLikeBtn: document.getElementById('btn-sheet-like'),
   sheetSourceBadgeBtn: document.getElementById('btn-sheet-source-badge'),
   sheetSourceText: document.getElementById('sheet-source-text'),
   seekSlider: document.getElementById('seek-slider'),
@@ -130,6 +135,12 @@ const els = {
   localAudioSummary: document.getElementById('local-audio-summary'),
   localAudioList: document.getElementById('local-audio-list'),
   clearLocalAudiosBtn: document.getElementById('btn-clear-local-audios'),
+  backupSummary: document.getElementById('backup-summary'),
+  chkBackupIncludeLocal: document.getElementById('chk-backup-include-local'),
+  backupLocalLabel: document.getElementById('backup-local-label'),
+  exportBackupBtn: document.getElementById('btn-export-backup'),
+  backupFileInput: document.getElementById('backup-file-input'),
+  importBackupBtn: document.getElementById('btn-import-backup'),
   appVersionTag: document.getElementById('app-version-tag'),
   modalAppVersion: document.getElementById('modal-app-version'),
   modalWorkerVersion: document.getElementById('modal-worker-version'),
@@ -143,6 +154,13 @@ const els = {
   bindCustomUrlBtn: document.getElementById('btn-bind-custom-url'),
   sourceFilterPills: document.getElementById('source-filter-pills'),
   sourceCandidatesList: document.getElementById('source-candidates-list'),
+
+  exportModal: document.getElementById('export-modal'),
+  exportModalPlaylistName: document.getElementById('export-modal-playlist-name'),
+  exportSpotifyCsvBtn: document.getElementById('btn-export-spotify-csv'),
+  copySpotifyTextBtn: document.getElementById('btn-copy-spotify-text'),
+  exportBackupQuickBtn: document.getElementById('btn-export-backup-quick'),
+  importBackupQuickBtn: document.getElementById('btn-import-backup-quick'),
 
   sleepModal: document.getElementById('sleep-modal'),
   sleepOptions: document.getElementById('sleep-options'),
@@ -506,6 +524,149 @@ function renderSavedPlaylists() {
   }
 }
 
+function getTrackIdentity(track) {
+  if (!track) return '';
+  if (track.id) return String(track.id);
+  return `${String(track.title || '').trim().toLowerCase()}::${String(track.artist || '').trim().toLowerCase()}`;
+}
+
+function getTrackTitleArtistKey(track) {
+  return `${String(track?.title || '').trim().toLowerCase()}::${String(track?.artist || '').trim().toLowerCase()}`;
+}
+
+function getFavoritesPlaylist() {
+  return state.playlists.find((p) => p.id === FAVORITES_PLAYLIST_ID) || null;
+}
+
+function isTrackLiked(track) {
+  const fav = getFavoritesPlaylist();
+  if (!fav || !track) return false;
+  const idKey = getTrackIdentity(track);
+  const taKey = getTrackTitleArtistKey(track);
+  return fav.tracks.some((t) => getTrackIdentity(t) === idKey || getTrackTitleArtistKey(t) === taKey);
+}
+
+function toggleTrackLike(track) {
+  if (!track?.title) return false;
+  let fav = getFavoritesPlaylist();
+  if (!fav) {
+    fav = {
+      id: FAVORITES_PLAYLIST_ID,
+      type: 'local',
+      isGenerated: false,
+      name: '❤️ 我喜欢的音乐',
+      subtitle: '本地收藏 · 自动参与专属推荐',
+      cover: track.cover || './icons/icon-512.png',
+      tracks: [],
+      importedAt: Date.now(),
+    };
+    state.playlists.unshift(fav);
+  }
+
+  const idKey = getTrackIdentity(track);
+  const taKey = getTrackTitleArtistKey(track);
+  const idx = fav.tracks.findIndex((t) => getTrackIdentity(t) === idKey || getTrackTitleArtistKey(t) === taKey);
+
+  let likedNow = false;
+  if (idx >= 0) {
+    fav.tracks.splice(idx, 1);
+    likedNow = false;
+    showToast(`已取消收藏《${track.title}》`);
+  } else {
+    fav.tracks.unshift({
+      id: track.id || idKey,
+      uri: track.uri || '',
+      title: track.title,
+      artist: track.artist || '',
+      durationMs: Number(track.durationMs || 0),
+      explicit: Boolean(track.explicit),
+      previewUrl: track.previewUrl || null,
+      cover: track.cover || '',
+    });
+    if ((!fav.cover || fav.cover.endsWith('icon-512.png')) && track.cover) {
+      fav.cover = track.cover;
+    }
+    likedNow = true;
+    showToast(`已收藏到「❤️ 我喜欢的音乐」`);
+  }
+
+  savePlaylists();
+  engine.syncActivePlaylistTracks(fav);
+  renderSavedPlaylists();
+  const activePl = getActivePlaylist();
+  if (activePl) renderActivePlaylist();
+  syncPlayerUI();
+  return likedNow;
+}
+
+function removeTrackFromPlaylist(pl, origIdx) {
+  if (!pl || !Array.isArray(pl.tracks) || origIdx < 0 || origIdx >= pl.tracks.length) return;
+  const [removed] = pl.tracks.splice(origIdx, 1);
+  savePlaylists();
+  engine.syncActivePlaylistTracks(pl);
+  renderSavedPlaylists();
+  renderActivePlaylist();
+  syncPlayerUI();
+  if (removed?.title) {
+    showToast(`已从当前歌单移除《${removed.title}》`);
+  }
+}
+
+function csvEscape(value) {
+  const s = String(value ?? '');
+  if (/[",\r\n]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+function buildSpotifyCsv(pl) {
+  const header = ['Track URI', 'Track Name', 'Artist Name(s)', 'Duration (ms)', 'Explicit', 'Album Image URL'];
+  const rows = [header.join(',')];
+  for (const tr of pl.tracks || []) {
+    rows.push(
+      [
+        csvEscape(tr.uri || ''),
+        csvEscape(tr.title || ''),
+        csvEscape(tr.artist || ''),
+        csvEscape(Number(tr.durationMs || 0)),
+        csvEscape(tr.explicit ? 'true' : 'false'),
+        csvEscape(tr.cover || ''),
+      ].join(',')
+    );
+  }
+  return `\uFEFF${rows.join('\r\n')}\r\n`;
+}
+
+function buildPlainTextTracklist(pl) {
+  return (pl.tracks || [])
+    .map((tr) => `${tr.title || ''}${tr.artist ? ` - ${tr.artist}` : ''}`.trim())
+    .filter(Boolean)
+    .join('\n');
+}
+
+function sanitizeFileName(name) {
+  return String(name || 'spotwave-playlist')
+    .replace(/[\\/:*?"<>|]+/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 64) || 'spotwave-playlist';
+}
+
+function triggerFileDownload(content, filename, mimeType) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, 1500);
+}
+
 function renderActivePlaylist() {
   const pl = getActivePlaylist();
   if (!pl) {
@@ -525,6 +686,7 @@ function renderActivePlaylist() {
     csv: 'EXPORTIFY CSV',
     trending: 'TRENDING MIX',
     personal: 'PERSONAL MIX',
+    local: 'LOCAL FAVORITES',
   };
   els.playlistTypeTag.textContent = tagMap[pl.type] || (pl.type || 'playlist').toUpperCase();
   els.playlistTitle.textContent = pl.name;
@@ -569,6 +731,7 @@ function renderTrackList(pl) {
     const pinned = engine.getPinnedCandidate(track);
     const cached = engine.getCachedResolution(track);
     const activeCand = cached ? cached.candidates[cached.activeCandidateIdx] || cached.best : pinned;
+    const liked = isTrackLiked(track);
 
     const row = document.createElement('div');
     row.className = `track-row${isActive ? ' active' : ''}`;
@@ -597,12 +760,23 @@ function renderTrackList(pl) {
       </div>
       <div class="track-right">
         <span class="track-duration">${formatTime((track.durationMs || 0) / 1000)}</span>
+        <button class="track-like-btn${liked ? ' liked' : ''}" type="button" aria-label="${liked ? '取消收藏' : '收藏到我喜欢的音乐'}" title="${liked ? '取消收藏' : '收藏'}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
+          </svg>
+        </button>
         <button class="track-switch-btn" type="button" aria-label="切换音源">换源</button>
+        <button class="track-del-btn" type="button" aria-label="从当前歌单移除" title="从歌单移除">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
       </div>
     `;
 
     row.addEventListener('click', (e) => {
-      if (e.target.closest('.track-switch-btn')) return;
+      if (e.target.closest('.track-switch-btn, .track-like-btn, .track-del-btn')) return;
       if (engine.playlist?.id !== pl.id) {
         engine.loadPlaylist(pl, { autoPlay: true, startIndex: origIdx });
       } else if (isActive) {
@@ -612,12 +786,22 @@ function renderTrackList(pl) {
       }
     });
 
+    row.querySelector('.track-like-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleTrackLike(track);
+    });
+
     row.querySelector('.track-switch-btn').addEventListener('click', (e) => {
       e.stopPropagation();
       if (engine.playlist?.id !== pl.id) {
         engine.loadPlaylist(pl, { autoPlay: false, startIndex: origIdx });
       }
       openSourceModalForTrack(track, origIdx);
+    });
+
+    row.querySelector('.track-del-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      removeTrackFromPlaylist(pl, origIdx);
     });
 
     frag.appendChild(row);
@@ -677,6 +861,11 @@ function syncPlayerUI() {
   els.sheetTitle.textContent = track.title;
   els.sheetArtist.textContent = track.artist || '未知歌手';
   els.sheetSourceText.textContent = engine.statusText || '准备中';
+  if (els.sheetLikeBtn) {
+    const liked = isTrackLiked(track);
+    els.sheetLikeBtn.classList.toggle('liked', liked);
+    els.sheetLikeBtn.setAttribute('aria-label', liked ? '取消收藏' : '收藏到我喜欢的音乐');
+  }
 
   els.sheetIconPlay.classList.toggle('hidden', playing || resolving);
   els.sheetIconPause.classList.toggle('hidden', !playing || resolving);
@@ -1215,7 +1404,7 @@ function bindUIEvents() {
     });
   }
 
-  // Settings modal: Local Audio Library Manager
+  // Settings modal: Local Audio Library Manager + Full Backup/Restore
   const renderLocalAudioLibrary = async () => {
     if (!els.localAudioList || !els.localAudioSummary) return;
     const items = await listLocalAudios();
@@ -1224,6 +1413,17 @@ function bindUIEvents() {
     if (els.clearLocalAudiosBtn) {
       els.clearLocalAudiosBtn.classList.toggle('hidden', items.length === 0);
     }
+
+    const pinnedCount = Object.keys(engine.exportPinnedSources()).length;
+    if (els.backupSummary) {
+      els.backupSummary.textContent = `${state.playlists.length} 个歌单 · ${pinnedCount} 首固定音源 · ${items.length} 首本地音频`;
+    }
+    if (els.backupLocalLabel) {
+      els.backupLocalLabel.textContent = items.length
+        ? `打包本地音频文件本体（共 ${items.length} 首 · ${formatBytes(totalBytes)}）`
+        : '打包本地音频文件本体（当前暂无本地音频）';
+    }
+
     els.localAudioList.innerHTML = '';
 
     if (!items.length) {
@@ -1261,6 +1461,217 @@ function bindUIEvents() {
       }
       await renderLocalAudioLibrary();
       showToast('已清空所有本地音频文件');
+    });
+  }
+
+  const handleExportFullBackup = async (includeLocal = true) => {
+    const btn = els.exportBackupBtn;
+    const prevText = btn?.textContent || '导出完整备份 (.json)';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '正在打包备份…';
+    }
+    showToast(includeLocal ? '正在打包歌单、固定音源与本地音频…' : '正在打包歌单与固定音源…');
+
+    try {
+      const pinnedSources = engine.exportPinnedSources();
+      let localAudios = [];
+      if (includeLocal) {
+        localAudios = await exportAllLocalAudiosWithData();
+      }
+      const payload = {
+        format: 'spotwave-backup',
+        schemaVersion: 1,
+        appVersion: APP_VERSION,
+        exportedAt: new Date().toISOString(),
+        settings: loadSettings(),
+        activePlaylistId: state.activePlaylistId,
+        playlists: state.playlists,
+        pinnedSources,
+        localAudios,
+      };
+      const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+      const filename = `spotwave-backup-${stamp}.json`;
+      triggerFileDownload(JSON.stringify(payload), filename, 'application/json;charset=utf-8');
+
+      const pinCount = Object.keys(pinnedSources).length;
+      showToast(
+        `已导出备份：${state.playlists.length} 个歌单、${pinCount} 首固定音源、${localAudios.length} 首本地音频`,
+        3800
+      );
+    } catch (err) {
+      showToast(`导出备份失败：${err?.message || '请重试'}`, 3500);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = prevText;
+      }
+    }
+  };
+
+  const handleImportFullBackup = async (file) => {
+    if (!file) return;
+    showToast('正在解析并恢复备份，请稍候…', 3500);
+    try {
+      const rawText = await file.text();
+      const data = JSON.parse(rawText);
+      if (!data || typeof data !== 'object') {
+        throw new Error('备份文件格式不正确');
+      }
+      if (data.format !== 'spotwave-backup' && !Array.isArray(data.playlists) && !data.pinnedSources) {
+        throw new Error('这不是 SpotWave 备份文件（.json）');
+      }
+
+      if (data.settings && typeof data.settings === 'object') {
+        saveSettings(data.settings);
+      }
+
+      // Restore playlists (merge by id; merge tracks for Favorites so nothing is lost)
+      let restoredPlaylists = 0;
+      if (Array.isArray(data.playlists)) {
+        for (const incomingPl of data.playlists) {
+          if (!incomingPl?.id || !Array.isArray(incomingPl.tracks)) continue;
+          const existingIdx = state.playlists.findIndex((p) => p.id === incomingPl.id);
+          if (incomingPl.id === FAVORITES_PLAYLIST_ID && existingIdx >= 0) {
+            const curFav = state.playlists[existingIdx];
+            const seenKeys = new Set(curFav.tracks.map((t) => getTrackTitleArtistKey(t)));
+            for (const tr of incomingPl.tracks) {
+              const k = getTrackTitleArtistKey(tr);
+              if (!seenKeys.has(k)) {
+                curFav.tracks.push(tr);
+                seenKeys.add(k);
+              }
+            }
+          } else if (existingIdx >= 0) {
+            state.playlists[existingIdx] = incomingPl;
+          } else {
+            state.playlists.push(incomingPl);
+          }
+          restoredPlaylists++;
+        }
+        if (data.activePlaylistId && state.playlists.some((p) => p.id === data.activePlaylistId)) {
+          state.activePlaylistId = data.activePlaylistId;
+        } else if (!state.activePlaylistId && state.playlists[0]) {
+          state.activePlaylistId = state.playlists[0].id;
+        }
+        savePlaylists();
+      }
+
+      // Restore local audio files into IndexedDB first, then pin metadata
+      let restoredLocalCount = 0;
+      if (Array.isArray(data.localAudios)) {
+        for (const rec of data.localAudios) {
+          try {
+            const ok = await restoreLocalAudioRecord(rec);
+            if (ok) restoredLocalCount++;
+          } catch {
+            // Continue restoring remaining files
+          }
+        }
+      }
+
+      const restoredPins = engine.importPinnedSources(data.pinnedSources || {});
+
+      initSettingsUI();
+      const active = getActivePlaylist();
+      if (active) {
+        engine.loadPlaylist(active, { autoPlay: false });
+      }
+      renderSavedPlaylists();
+      renderActivePlaylist();
+      syncPlayerUI();
+      await renderLocalAudioLibrary();
+      els.exportModal?.classList.add('hidden');
+      showToast(
+        `恢复完成：${restoredPlaylists} 个歌单、${restoredPins} 首固定音源、${restoredLocalCount} 首本地音频`,
+        4200
+      );
+    } catch (err) {
+      showToast(`恢复备份失败：${err?.message || '文件损坏或格式无效'}`, 3800);
+    }
+  };
+
+  if (els.sheetLikeBtn) {
+    els.sheetLikeBtn.addEventListener('click', () => {
+      if (engine.currentTrack) toggleTrackLike(engine.currentTrack);
+    });
+  }
+
+  if (els.exportPlaylistBtn && els.exportModal) {
+    els.exportPlaylistBtn.addEventListener('click', () => {
+      const pl = getActivePlaylist();
+      if (!pl) return;
+      if (els.exportModalPlaylistName) {
+        els.exportModalPlaylistName.textContent = `当前歌单：${pl.name}（共 ${pl.tracks.length} 首）`;
+      }
+      els.exportModal.classList.remove('hidden');
+    });
+  }
+
+  if (els.exportSpotifyCsvBtn) {
+    els.exportSpotifyCsvBtn.addEventListener('click', () => {
+      const pl = getActivePlaylist();
+      if (!pl?.tracks?.length) {
+        showToast('当前歌单为空，无法导出');
+        return;
+      }
+      const csv = buildSpotifyCsv(pl);
+      triggerFileDownload(csv, `${sanitizeFileName(pl.name)}-spotify.csv`, 'text/csv;charset=utf-8');
+      els.exportModal?.classList.add('hidden');
+      showToast(`已导出 Spotify CSV（共 ${pl.tracks.length} 首）`);
+    });
+  }
+
+  if (els.copySpotifyTextBtn) {
+    els.copySpotifyTextBtn.addEventListener('click', async () => {
+      const pl = getActivePlaylist();
+      if (!pl?.tracks?.length) {
+        showToast('当前歌单为空，无法复制');
+        return;
+      }
+      const text = buildPlainTextTracklist(pl);
+      try {
+        await navigator.clipboard.writeText(text);
+        els.exportModal?.classList.add('hidden');
+        showToast(`已复制 ${pl.tracks.length} 首曲目，可直接粘贴到 TuneMyMusic / Soundiiz`);
+      } catch {
+        triggerFileDownload(text, `${sanitizeFileName(pl.name)}.txt`, 'text/plain;charset=utf-8');
+        els.exportModal?.classList.add('hidden');
+        showToast('剪贴板受限，已改为下载纯文本 .txt 歌单');
+      }
+    });
+  }
+
+  if (els.exportBackupBtn) {
+    els.exportBackupBtn.addEventListener('click', () => {
+      const includeLocal = els.chkBackupIncludeLocal ? els.chkBackupIncludeLocal.checked : true;
+      handleExportFullBackup(includeLocal);
+    });
+  }
+
+  if (els.exportBackupQuickBtn) {
+    els.exportBackupQuickBtn.addEventListener('click', () => {
+      els.exportModal?.classList.add('hidden');
+      handleExportFullBackup(true);
+    });
+  }
+
+  const triggerBackupImportPicker = () => {
+    if (!els.backupFileInput) return;
+    els.backupFileInput.value = '';
+    els.backupFileInput.click();
+  };
+
+  if (els.importBackupBtn) {
+    els.importBackupBtn.addEventListener('click', triggerBackupImportPicker);
+  }
+  if (els.importBackupQuickBtn) {
+    els.importBackupQuickBtn.addEventListener('click', triggerBackupImportPicker);
+  }
+  if (els.backupFileInput) {
+    els.backupFileInput.addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      if (file) handleImportFullBackup(file);
     });
   }
 

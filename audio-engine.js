@@ -164,6 +164,49 @@ export class SpotWaveAudioEngine extends EventTarget {
     this.resolvedCache.clear();
   }
 
+  syncActivePlaylistTracks(playlist) {
+    if (!playlist || this.playlist?.id !== playlist.id) return;
+    const playingTrack = this.currentTrack;
+    const playingKey = playingTrack ? this._trackKey(playingTrack) : '';
+
+    this.playlist = playlist;
+    this.tracks = Array.isArray(playlist.tracks) ? playlist.tracks : [];
+    if (!this.tracks.length) {
+      this.order = [];
+      this.orderPos = -1;
+      this._emit('queuechange', { playlist: this.playlist, tracks: this.tracks });
+      return;
+    }
+
+    const newIdx = playingKey ? this.tracks.findIndex((t) => this._trackKey(t) === playingKey) : -1;
+    this._rebuildOrder(newIdx >= 0 ? newIdx : 0);
+    this._emit('queuechange', { playlist: this.playlist, tracks: this.tracks });
+  }
+
+  exportPinnedSources() {
+    return JSON.parse(JSON.stringify(this.pinnedSources || {}));
+  }
+
+  importPinnedSources(incomingMap) {
+    if (!incomingMap || typeof incomingMap !== 'object') return 0;
+    let importedCount = 0;
+    for (const [key, rec] of Object.entries(incomingMap)) {
+      if (!key || !rec || typeof rec !== 'object' || !rec.source) continue;
+      this.pinnedSources[key] = {
+        ...rec,
+        // Never trust old ephemeral blob: URLs from another browser; always reload from IndexedDB
+        url: rec.source === 'local-file' ? '' : (rec.url || ''),
+        directUrl: rec.source === 'local-file' ? '' : (rec.directUrl || rec.url || ''),
+        cachedAt: rec.source === 'custom-url' ? Date.now() : 0,
+      };
+      this.resolvedCache.delete(key);
+      importedCount++;
+    }
+    savePinnedSources(this.pinnedSources);
+    this._emit('trackresolved', { track: null, resolution: null });
+    return importedCount;
+  }
+
   getPinnedCandidate(track) {
     if (!track) return null;
     return this.pinnedSources[this._trackKey(track)] || null;

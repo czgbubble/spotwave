@@ -272,3 +272,92 @@ export async function clearAllLocalAudios() {
     tx.onerror = () => reject(tx.error);
   });
 }
+
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000; // 32 KB chunks avoid JS call-stack overflow on mobile
+  const parts = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    parts.push(String.fromCharCode.apply(null, slice));
+  }
+  return btoa(parts.join(''));
+}
+
+function base64ToArrayBuffer(b64) {
+  const bin = atob(b64);
+  const len = bin.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+/**
+ * Export all local audio files (including binary data as base64) for full cross-browser backup.
+ */
+export async function exportAllLocalAudiosWithData() {
+  const db = await openDb();
+  const records = await new Promise((resolve, reject) => {
+    const items = [];
+    const tx = db.transaction(STORE_NAME, 'readonly');
+    const req = tx.objectStore(STORE_NAME).openCursor();
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) {
+        resolve(items);
+        return;
+      }
+      const v = cursor.value;
+      if (v?.trackKey && v?.buffer) {
+        items.push({
+          trackKey: v.trackKey,
+          title: v.title || '',
+          artist: v.artist || '',
+          fileName: v.fileName || 'local-audio.mp3',
+          mime: v.mime || 'audio/mpeg',
+          size: Number(v.size || v.buffer.byteLength || 0),
+          durationSec: Number(v.durationSec || 0),
+          savedAt: Number(v.savedAt || Date.now()),
+          base64: arrayBufferToBase64(v.buffer),
+        });
+      }
+      cursor.continue();
+    };
+    req.onerror = () => reject(req.error);
+  });
+  return records;
+}
+
+/**
+ * Restore a single exported local audio record (base64 -> ArrayBuffer) into IndexedDB.
+ */
+export async function restoreLocalAudioRecord(rec) {
+  if (!rec?.trackKey || !rec?.base64) return false;
+  const buffer = base64ToArrayBuffer(rec.base64);
+  if (!buffer.byteLength) return false;
+
+  revokeCachedUrl(rec.trackKey);
+  const record = {
+    trackKey: String(rec.trackKey),
+    title: String(rec.title || ''),
+    artist: String(rec.artist || ''),
+    fileName: String(rec.fileName || 'local-audio.mp3'),
+    mime: inferAudioMime(rec.fileName, rec.mime),
+    size: buffer.byteLength,
+    durationSec: Number(rec.durationSec || 0),
+    savedAt: Number(rec.savedAt || Date.now()),
+    buffer,
+  };
+
+  const db = await openDb();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    tx.objectStore(STORE_NAME).put(record);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('写入本地音频失败，可能浏览器空间不足'));
+  });
+  return true;
+}

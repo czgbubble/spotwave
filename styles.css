@@ -2076,6 +2076,184 @@ a {
 }
 
 /* =========================================================================
+ * Favorites Heart, Single-Track Delete, Backup & Export Modals
+ * ========================================================================= */
+
+.track-like-btn,
+.track-del-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: color 0.15s ease, background 0.15s ease, transform 0.12s ease;
+}
+
+.track-like-btn svg,
+.track-del-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+.track-like-btn:hover {
+  color: #f472b6;
+  background: rgba(244, 114, 182, 0.12);
+}
+
+.track-like-btn.liked {
+  color: #fb7185;
+}
+
+.track-like-btn.liked svg {
+  fill: #fb7185;
+}
+
+.track-like-btn:active {
+  transform: scale(0.88);
+}
+
+.track-del-btn:hover {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.14);
+}
+
+.sheet-meta-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.sheet-like-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-secondary);
+  transition: color 0.15s ease, background 0.15s ease, transform 0.12s ease;
+}
+
+.sheet-like-btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+.sheet-like-btn.liked {
+  color: #fb7185;
+  background: rgba(251, 113, 133, 0.16);
+}
+
+.sheet-like-btn.liked svg {
+  fill: #fb7185;
+}
+
+.sheet-like-btn:active {
+  transform: scale(0.9);
+}
+
+.backup-box {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.checkbox-row input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+}
+
+.backup-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.backup-actions .btn-primary,
+.backup-actions .btn-secondary {
+  flex: 1;
+  min-width: 120px;
+}
+
+.export-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.export-group:last-child {
+  margin-bottom: 0;
+}
+
+.export-group-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  letter-spacing: 0.02em;
+}
+
+.export-option-card {
+  width: 100%;
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.export-option-card:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-elevated);
+}
+
+.export-option-card.accent {
+  border-color: rgba(29, 185, 84, 0.4);
+  background: rgba(29, 185, 84, 0.08);
+}
+
+.export-option-card.accent:hover {
+  border-color: var(--accent);
+  background: rgba(29, 185, 84, 0.14);
+}
+
+.export-opt-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin-bottom: 3px;
+}
+
+.export-opt-desc {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+/* =========================================================================
  * Responsive Adjustments
  * ========================================================================= */
 
