@@ -50,9 +50,10 @@ export default {
           {
             ok: true,
             service: 'spotwave-worker',
-            version: '2.1.1',
+            version: '2.2.0',
             whitelist: Array.from(ALLOWED_ORIGINS),
             sources: ['netease', 'kuwo', 'kugou', 'jiosaavn', 'soundcloud', 'audius'],
+            features: ['spotify-embed', 'resolve-6-sources', 'discover-trending', 'recommend-personal'],
             ts: Date.now(),
           },
           200,
@@ -86,6 +87,27 @@ export default {
         }
         const data = await fetchSpotifyPublic(rawUrl.trim());
         return jsonResponse(data, 200, { ...cors, 'Cache-Control': 'public, max-age=300' });
+      }
+
+      if (path === '/api/discover') {
+        const region = (url.searchParams.get('region') || 'mix').trim().toLowerCase();
+        const count = Math.min(50, Math.max(10, Number(url.searchParams.get('count') || 30)));
+        const data = await generateTrendingPlaylist(region, count);
+        return jsonResponse(data, 200, { ...cors, 'Cache-Control': 'no-store' });
+      }
+
+      if (path === '/api/recommend') {
+        if (request.method !== 'POST') {
+          return jsonResponse({ error: 'Method Not Allowed' }, 405, cors);
+        }
+        let body;
+        try {
+          body = await request.json();
+        } catch {
+          return jsonResponse({ error: '无效的推荐请求参数' }, 400, cors);
+        }
+        const data = await generatePersonalRecommendations(body || {});
+        return jsonResponse(data, 200, { ...cors, 'Cache-Control': 'no-store' });
       }
 
       if (path === '/api/resolve') {
@@ -129,7 +151,7 @@ function buildCorsHeaders(origin) {
   return {
     'Access-Control-Allow-Origin': origin,
     Vary: 'Origin',
-    'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, HEAD, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Range, Content-Type, Accept',
     'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges, Content-Type',
   };
@@ -1426,4 +1448,423 @@ async function proxyAudioStream(request, targetUrl, referer, allowOrigin) {
     statusText: upstream.statusText,
     headers: outHeaders,
   });
+}
+
+/* =========================================================================
+ * 6. Random Discover Playlists (Real-Time Trending + Personal Taste Mix)
+ * ========================================================================= */
+
+function shuffleArray(list) {
+  const arr = list.slice();
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function trackDedupeKey(title, artist) {
+  const t = normalizeText(cleanSearchTitle(title));
+  const primaryArtist = String(artist || '').split(/[,/&、]+/)[0] || '';
+  const a = normalizeText(primaryArtist);
+  return `${t}|${a}`;
+}
+
+function makeTrackId(prefix, title, artist) {
+  const raw = `${title}::${artist}`;
+  let h = 2166136261;
+  for (let i = 0; i < raw.length; i++) {
+    h ^= raw.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `${prefix}_${(h >>> 0).toString(36)}`;
+}
+
+async function fetchNeteaseChartTracks(playlistId, limit = 40) {
+  try {
+    const r = await fetch(`https://music.163.com/api/v6/playlist/detail?id=${encodeURIComponent(playlistId)}&n=${limit}`, {
+      headers: { 'User-Agent': DESKTOP_UA, Referer: 'https://music.163.com/' },
+      signal: AbortSignal.timeout(4800),
+    });
+    if (!r.ok) return [];
+    const j = await r.json();
+    const list = Array.isArray(j?.playlist?.tracks) ? j.playlist.tracks : [];
+    return list
+      .filter((t) => t?.name)
+      .slice(0, limit)
+      .map((t) => {
+        const artist = Array.isArray(t.ar) ? t.ar.map((a) => a.name).filter(Boolean).join(', ') : '';
+        return {
+          id: makeTrackId('ne', t.name, artist),
+          uri: '',
+          title: t.name,
+          artist,
+          durationMs: Number(t.dt || 0),
+          explicit: false,
+          previewUrl: null,
+          cover: (t.al?.picUrl || '').replace(/^http:\/\//i, 'https://'),
+        };
+      });
+  } catch {
+    return [];
+  }
+}
+
+async function fetchAppleRssChartTracks(country = 'us', limit = 30) {
+  try {
+    const r = await fetch(
+      `https://rss.applemarketingtools.com/api/v2/${encodeURIComponent(country)}/music/most-played/${limit}/songs.json`,
+      {
+        headers: { 'User-Agent': DESKTOP_UA },
+        signal: AbortSignal.timeout(4500),
+      }
+    );
+    if (!r.ok) return [];
+    const j = await r.json();
+    const list = Array.isArray(j?.feed?.results) ? j.feed.results : [];
+    return list
+      .filter((x) => x?.name)
+      .map((x) => ({
+        id: makeTrackId(`am_${country}`, x.name, x.artistName || ''),
+        uri: '',
+        title: x.name,
+        artist: x.artistName || '',
+        durationMs: 0,
+        explicit: x.contentAdvisoryRating === 'Explicit',
+        previewUrl: null,
+        cover: String(x.artworkUrl100 || '').replace(/100x100bb/i, '600x600bb'),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+async function fetchDeezerChartTracks(limit = 35) {
+  try {
+    const r = await fetch(`https://api.deezer.com/chart/0/tracks?limit=${limit}`, {
+      headers: { 'User-Agent': DESKTOP_UA },
+      signal: AbortSignal.timeout(4500),
+    });
+    if (!r.ok) return [];
+    const j = await r.json();
+    const list = Array.isArray(j?.data) ? j.data : [];
+    return list
+      .filter((t) => t?.title)
+      .map((t) => ({
+        id: makeTrackId('dz', t.title, t.artist?.name || ''),
+        uri: '',
+        title: t.title,
+        artist: t.artist?.name || '',
+        durationMs: Number(t.duration || 0) * 1000,
+        explicit: Boolean(t.explicit_lyrics),
+        previewUrl: t.preview || null,
+        cover: t.album?.cover_big || t.album?.cover_medium || '',
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function dedupeAndPick(buckets, targetCount, excludeKeys = new Set(), maxPerArtist = 3) {
+  const seen = new Set(excludeKeys);
+  const artistCounts = new Map();
+  const result = [];
+
+  for (const bucket of buckets) {
+    const shuffled = shuffleArray(bucket.items || []);
+    let pickedHere = 0;
+    const quota = bucket.quota || targetCount;
+
+    for (const tr of shuffled) {
+      if (result.length >= targetCount || pickedHere >= quota) break;
+      if (!tr?.title) continue;
+      const key = trackDedupeKey(tr.title, tr.artist);
+      if (!key || seen.has(key)) continue;
+
+      const primaryArtist = normalizeText(String(tr.artist || '').split(/[,/&、]+/)[0] || '');
+      if (primaryArtist) {
+        const cnt = artistCounts.get(primaryArtist) || 0;
+        if (cnt >= maxPerArtist) continue;
+        artistCounts.set(primaryArtist, cnt + 1);
+      }
+
+      seen.add(key);
+      result.push(tr);
+      pickedHere++;
+    }
+  }
+
+  return shuffleArray(result);
+}
+
+async function generateTrendingPlaylist(region = 'mix', count = 30) {
+  const validRegion = ['mix', 'cn', 'global', 'jp'].includes(region) ? region : 'mix';
+
+  let buckets = [];
+  let subtitle = '综合热榜（华语 · 欧美 · 日语） · 实时随机';
+
+  if (validRegion === 'cn') {
+    const [neHot, neSoar, amCn] = await Promise.all([
+      fetchNeteaseChartTracks('3778678', 45),
+      fetchNeteaseChartTracks('19723756', 35),
+      fetchAppleRssChartTracks('cn', 30),
+    ]);
+    buckets = [
+      { items: [...neHot, ...neSoar], quota: Math.ceil(count * 0.7) },
+      { items: amCn, quota: count },
+    ];
+    subtitle = '华语流行热榜 · 网易云 & Apple Music 实时随机';
+  } else if (validRegion === 'global') {
+    const [dzGlobal, amUs] = await Promise.all([
+      fetchDeezerChartTracks(40),
+      fetchAppleRssChartTracks('us', 35),
+    ]);
+    buckets = [
+      { items: dzGlobal, quota: Math.ceil(count * 0.55) },
+      { items: amUs, quota: count },
+    ];
+    subtitle = '欧美流行热榜 · 全球实时榜单随机';
+  } else if (validRegion === 'jp') {
+    const [amJp, neJp] = await Promise.all([
+      fetchAppleRssChartTracks('jp', 40),
+      fetchNeteaseChartTracks('60131', 35),
+    ]);
+    buckets = [
+      { items: amJp, quota: Math.ceil(count * 0.6) },
+      { items: neJp, quota: count },
+    ];
+    subtitle = '日语热门榜单 · 日本实时流行随机';
+  } else {
+    const [neHot, amCn, dzGlobal, amUs, amJp] = await Promise.all([
+      fetchNeteaseChartTracks('3778678', 40),
+      fetchAppleRssChartTracks('cn', 25),
+      fetchDeezerChartTracks(35),
+      fetchAppleRssChartTracks('us', 25),
+      fetchAppleRssChartTracks('jp', 25),
+    ]);
+    buckets = [
+      { items: [...neHot, ...amCn], quota: Math.round(count * 0.44) },
+      { items: [...dzGlobal, ...amUs], quota: Math.round(count * 0.34) },
+      { items: amJp, quota: Math.round(count * 0.28) },
+      { items: [...neHot, ...dzGlobal, ...amUs, ...amCn, ...amJp], quota: count },
+    ];
+  }
+
+  const tracks = dedupeAndPick(buckets, count, new Set(), 2);
+  if (!tracks.length) {
+    throw createError('暂未能拉取到流行榜单数据，请稍后重试', 502);
+  }
+
+  const cover = tracks.find((t) => t.cover)?.cover || '';
+  return {
+    id: 'discover_trending',
+    type: 'trending',
+    region: validRegion,
+    isGenerated: true,
+    name: '流行热歌随机推荐',
+    subtitle,
+    cover,
+    trackCount: tracks.length,
+    tracks,
+  };
+}
+
+async function fetchNeteaseSimilarTracks(seed) {
+  try {
+    const q = `${cleanSearchTitle(seed.title)} ${String(seed.artist || '').split(/[,/&、]+/)[0] || ''}`.trim();
+    if (!q) return [];
+    const sr = await fetch('https://music.163.com/api/cloudsearch/pc', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'User-Agent': DESKTOP_UA,
+        Referer: 'https://music.163.com/',
+      },
+      body: `s=${encodeURIComponent(q)}&type=1&limit=3`,
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!sr.ok) return [];
+    const sj = await sr.json();
+    const songId = sj?.result?.songs?.[0]?.id;
+    if (!songId) return [];
+
+    const simR = await fetch(`https://music.163.com/api/v1/discovery/simiSong?songid=${songId}&limit=10`, {
+      headers: { 'User-Agent': DESKTOP_UA, Referer: 'https://music.163.com/' },
+      signal: AbortSignal.timeout(4200),
+    });
+    if (!simR.ok) return [];
+    const simJ = await simR.json();
+    const rows = Array.isArray(simJ?.songs) ? simJ.songs : [];
+    return rows
+      .filter((s) => s?.name)
+      .map((s) => {
+        const artist = Array.isArray(s.artists) ? s.artists.map((a) => a.name).filter(Boolean).join(', ') : '';
+        return {
+          id: makeTrackId('nesim', s.name, artist),
+          uri: '',
+          title: s.name,
+          artist,
+          durationMs: Number(s.duration || 0),
+          explicit: false,
+          previewUrl: null,
+          cover: (s.album?.picUrl || '').replace(/^http:\/\//i, 'https://'),
+        };
+      });
+  } catch {
+    return [];
+  }
+}
+
+async function fetchDeezerArtistRadioTracks(artistName) {
+  try {
+    if (!artistName) return [];
+    const sr = await fetch(`https://api.deezer.com/search/artist?q=${encodeURIComponent(artistName)}&limit=1`, {
+      headers: { 'User-Agent': DESKTOP_UA },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!sr.ok) return [];
+    const artist = (await sr.json())?.data?.[0];
+    if (!artist?.id) return [];
+
+    const rr = await fetch(`https://api.deezer.com/artist/${artist.id}/radio?limit=14`, {
+      headers: { 'User-Agent': DESKTOP_UA },
+      signal: AbortSignal.timeout(4200),
+    });
+    if (!rr.ok) return [];
+    const rows = (await rr.json())?.data || [];
+    return rows
+      .filter((t) => t?.title)
+      .map((t) => ({
+        id: makeTrackId('dzrad', t.title, t.artist?.name || ''),
+        uri: '',
+        title: t.title,
+        artist: t.artist?.name || '',
+        durationMs: Number(t.duration || 0) * 1000,
+        explicit: Boolean(t.explicit_lyrics),
+        previewUrl: t.preview || null,
+        cover: t.album?.cover_big || t.album?.cover_medium || '',
+      }));
+  } catch {
+    return [];
+  }
+}
+
+async function fetchItunesArtistTracks(artistName) {
+  try {
+    if (!artistName) return [];
+    const r = await fetch(
+      `https://itunes.apple.com/search?term=${encodeURIComponent(artistName)}&media=music&entity=song&limit=10`,
+      { signal: AbortSignal.timeout(3800) }
+    );
+    if (!r.ok) return [];
+    const rows = (await r.json())?.results || [];
+    const targetNorm = normalizeText(artistName);
+    return rows
+      .filter((x) => {
+        if (!x?.trackName) return false;
+        const aNorm = normalizeText(x.artistName || '');
+        return !targetNorm || aNorm.includes(targetNorm) || targetNorm.includes(aNorm);
+      })
+      .map((x) => ({
+        id: makeTrackId('itart', x.trackName, x.artistName || ''),
+        uri: '',
+        title: x.trackName,
+        artist: x.artistName || '',
+        durationMs: Number(x.trackTimeMillis || 0),
+        explicit: x.trackExplicitness === 'explicit',
+        previewUrl: x.previewUrl || null,
+        cover: String(x.artworkUrl100 || '').replace('100x100bb', '600x600bb'),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+async function generatePersonalRecommendations(payload) {
+  const rawSeeds = Array.isArray(payload.seeds) ? payload.seeds : [];
+  const rawArtists = Array.isArray(payload.artists) ? payload.artists : [];
+  const rawExclude = Array.isArray(payload.exclude) ? payload.exclude : [];
+  const count = Math.min(50, Math.max(10, Number(payload.count || 30)));
+
+  const seeds = rawSeeds
+    .filter((s) => s && typeof s.title === 'string' && s.title.trim())
+    .slice(0, 6);
+
+  const artistSet = [];
+  const seenArtists = new Set();
+  for (const a of [...rawArtists, ...seeds.map((s) => String(s.artist || '').split(/[,/&、]+/)[0] || '')]) {
+    const cleanA = String(a || '').trim();
+    const normA = normalizeText(cleanA);
+    if (!normA || seenArtists.has(normA)) continue;
+    seenArtists.add(normA);
+    artistSet.push(cleanA);
+    if (artistSet.length >= 6) break;
+  }
+
+  if (!seeds.length && !artistSet.length) {
+    throw createError('请先导入至少一个你的 Spotify 歌单或 CSV 收藏，再生成专属推荐', 400);
+  }
+
+  const excludeKeys = new Set();
+  for (const ex of rawExclude.slice(0, 600)) {
+    if (typeof ex === 'string' && ex.includes('|')) {
+      const [t, a] = ex.split('|');
+      excludeKeys.add(trackDedupeKey(t, a));
+    }
+  }
+  for (const s of seeds) {
+    excludeKeys.add(trackDedupeKey(s.title, s.artist));
+  }
+
+  const [simiLists, radioLists, artistDeepLists] = await Promise.all([
+    Promise.all(seeds.slice(0, 5).map((s) => fetchNeteaseSimilarTracks(s))),
+    Promise.all(artistSet.slice(0, 4).map((a) => fetchDeezerArtistRadioTracks(a))),
+    Promise.all(artistSet.slice(0, 3).map((a) => fetchItunesArtistTracks(a))),
+  ]);
+
+  const simiPool = simiLists.flat();
+  const radioPool = radioLists.flat();
+  const deepPool = artistDeepLists.flat();
+
+  // First try strictly excluding tracks already in the user's saved library
+  let tracks = dedupeAndPick(
+    [
+      { items: simiPool, quota: Math.ceil(count * 0.5) },
+      { items: radioPool, quota: Math.ceil(count * 0.4) },
+      { items: deepPool, quota: Math.ceil(count * 0.35) },
+      { items: [...simiPool, ...radioPool, ...deepPool], quota: count },
+    ],
+    count,
+    excludeKeys,
+    3
+  );
+
+  // If library already owns almost everything returned, allow a relaxed pass so it never returns empty
+  if (tracks.length < 10) {
+    const existingIds = new Set(tracks.map((t) => trackDedupeKey(t.title, t.artist)));
+    const extra = dedupeAndPick(
+      [{ items: [...simiPool, ...radioPool, ...deepPool], quota: count - tracks.length }],
+      count - tracks.length,
+      existingIds,
+      4
+    );
+    tracks = shuffleArray([...tracks, ...extra]);
+  }
+
+  if (!tracks.length) {
+    throw createError('暂未能根据当前收藏生成相似推荐，可稍后再试或导入更多歌单', 404);
+  }
+
+  const seedNames = artistSet.slice(0, 3).join(' · ');
+  const cover = tracks.find((t) => t.cover)?.cover || '';
+  return {
+    id: 'discover_personal',
+    type: 'personal',
+    isGenerated: true,
+    name: '猜你喜欢 · 收藏专属推荐',
+    subtitle: seedNames ? `根据「${seedNames}」等收藏口味发掘` : '根据你收藏的歌单智能推荐',
+    cover,
+    trackCount: tracks.length,
+    tracks,
+  };
 }

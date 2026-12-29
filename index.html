@@ -31,7 +31,7 @@
       <div class="brand">
         <img src="./icons/icon.svg" alt="SpotWave" class="brand-logo" width="32" height="32" />
         <div class="brand-text">
-          <span class="brand-name">SpotWave <span id="app-version-tag" class="version-tag">v2.3.0</span></span>
+          <span class="brand-name">SpotWave <span id="app-version-tag" class="version-tag">v2.4.0</span></span>
           <span class="brand-sub">手机后台播放 · 免费多音源</span>
         </div>
       </div>
@@ -103,6 +103,55 @@
         <div id="import-error" class="inline-alert hidden" role="alert"></div>
       </section>
 
+      <!-- Random Recommended Playlists Section -->
+      <section class="discover-section" aria-label="随机推荐歌单">
+        <div class="section-row discover-head-row">
+          <h2 class="section-title">随机推荐歌单</h2>
+          <div id="trending-region-chips" class="region-chips" role="tablist" aria-label="流行榜地区">
+            <button type="button" class="region-chip active" data-region="mix" role="tab" aria-selected="true">综合</button>
+            <button type="button" class="region-chip" data-region="cn" role="tab" aria-selected="false">华语</button>
+            <button type="button" class="region-chip" data-region="global" role="tab" aria-selected="false">欧美</button>
+            <button type="button" class="region-chip" data-region="jp" role="tab" aria-selected="false">日语</button>
+          </div>
+        </div>
+        <div class="discover-grid">
+          <button id="btn-discover-trending" class="discover-card discover-card-trending" type="button">
+            <div class="discover-card-top">
+              <span class="discover-icon-badge trending" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M12 2c.7 3.2-1.2 5.4-2.5 7C8 10.8 7 12.2 7 14.5a5 5 0 0 0 10 0c0-3.2-2.2-5.5-3.2-7-.4 1.3-1.1 2-1.8 2.4.7-2.6.9-5.1 0-7.9z" />
+                </svg>
+              </span>
+              <span class="discover-badge-pill">实时热榜</span>
+            </div>
+            <div class="discover-card-title">流行热歌随机</div>
+            <div id="trending-discover-desc" class="discover-card-desc">融合实时流行榜单，每次随机 30 首</div>
+            <div class="discover-card-foot">
+              <span class="discover-cta-text">点击生成 · 换一批</span>
+              <span class="spinner discover-spinner hidden" aria-hidden="true"></span>
+            </div>
+          </button>
+
+          <button id="btn-discover-personal" class="discover-card discover-card-personal" type="button">
+            <div class="discover-card-top">
+              <span class="discover-icon-badge personal" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M12 3l1.9 4.9L19 9.8l-5.1 1.9L12 16.6l-1.9-4.9L5 9.8l5.1-1.9L12 3z" />
+                  <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z" />
+                </svg>
+              </span>
+              <span class="discover-badge-pill">猜你喜欢</span>
+            </div>
+            <div class="discover-card-title">收藏专属推荐</div>
+            <div id="personal-discover-desc" class="discover-card-desc">先导入歌单，即可按口味发掘新歌</div>
+            <div class="discover-card-foot">
+              <span class="discover-cta-text">点击生成 · 换一批</span>
+              <span class="spinner discover-spinner hidden" aria-hidden="true"></span>
+            </div>
+          </button>
+        </div>
+      </section>
+
       <!-- Saved Playlists Strip -->
       <section id="saved-playlists-section" class="saved-section hidden" aria-label="已保存的歌单">
         <div class="section-row">
@@ -140,6 +189,13 @@
                     <line x1="4" y1="4" x2="9" y2="9" />
                   </svg>
                   <span>随机</span>
+                </button>
+                <button id="btn-reroll-playlist" class="btn-secondary hidden" type="button">
+                  <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polyline points="23 4 23 10 17 10" />
+                    <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+                  </svg>
+                  <span>换一批</span>
                 </button>
                 <button id="btn-refresh-playlist" class="btn-icon-outline" type="button" title="重新从 Spotify 同步" aria-label="刷新歌单">
                   <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -383,7 +439,7 @@
 
         <div class="version-box">
           <div class="version-info-row">
-            <span>前端版本：<strong id="modal-app-version">v2.3.0</strong></span>
+            <span>前端版本：<strong id="modal-app-version">v2.4.0</strong></span>
             <span>后端服务：<strong id="modal-worker-version">检测中…</strong></span>
           </div>
           <button id="btn-force-refresh" class="btn-secondary btn-compact" type="button">

@@ -5,13 +5,15 @@ import {
   loadSettings,
   saveSettings,
   importSpotifyLink,
+  fetchTrendingPlaylist,
+  fetchPersonalRecommendations,
   parseExportifyCsv,
   fetchTrackLyrics,
   fetchTrackArtwork,
 } from './spotify-client.js';
 import { SpotWaveAudioEngine } from './audio-engine.js';
 
-const APP_VERSION = 'v2.3.0';
+const APP_VERSION = 'v2.4.0';
 const PLAYLISTS_STORAGE_KEY = 'spotwave_playlists_v1';
 const ACTIVE_PLAYLIST_KEY = 'spotwave_active_playlist_v1';
 const RENDER_PAGE_SIZE = 120;
@@ -24,6 +26,7 @@ const state = {
   activePlaylistId: localStorage.getItem(ACTIVE_PLAYLIST_KEY) || '',
   filterQuery: '',
   renderLimit: RENDER_PAGE_SIZE,
+  trendingRegion: 'mix',
   isSeeking: false,
   showingLyrics: false,
   currentLyrics: null, // { trackId, synced, lines }
@@ -46,6 +49,12 @@ const els = {
   importError: document.getElementById('import-error'),
   sampleChips: document.getElementById('sample-chips'),
 
+  trendingRegionChips: document.getElementById('trending-region-chips'),
+  discoverTrendingBtn: document.getElementById('btn-discover-trending'),
+  discoverPersonalBtn: document.getElementById('btn-discover-personal'),
+  trendingDiscoverDesc: document.getElementById('trending-discover-desc'),
+  personalDiscoverDesc: document.getElementById('personal-discover-desc'),
+
   savedSection: document.getElementById('saved-playlists-section'),
   savedCount: document.getElementById('saved-count'),
   savedStrip: document.getElementById('saved-playlists-strip'),
@@ -60,6 +69,7 @@ const els = {
   playlistTruncatedNote: document.getElementById('playlist-truncated-note'),
   playAllBtn: document.getElementById('btn-play-all'),
   shuffleAllBtn: document.getElementById('btn-shuffle-all'),
+  rerollPlaylistBtn: document.getElementById('btn-reroll-playlist'),
   refreshPlaylistBtn: document.getElementById('btn-refresh-playlist'),
   deletePlaylistBtn: document.getElementById('btn-delete-playlist'),
   trackFilterInput: document.getElementById('track-filter-input'),
@@ -363,7 +373,89 @@ async function handleImportCsvFiles(fileList) {
   }
 }
 
+function updateDiscoverMeta() {
+  const regionLabels = {
+    mix: '融合华语 · 欧美 · 日语实时热榜，每次随机 30 首',
+    cn: '华语流行热榜（网易云 + Apple Music）实时随机 30 首',
+    global: '欧美流行热榜（全球实时榜单）随机 30 首',
+    jp: '日语热门榜单（日本实时流行）随机 30 首',
+  };
+  if (els.trendingDiscoverDesc) {
+    els.trendingDiscoverDesc.textContent = regionLabels[state.trendingRegion] || regionLabels.mix;
+  }
+
+  const userPlaylists = state.playlists.filter(
+    (p) => p && !p.isGenerated && p.type !== 'trending' && p.type !== 'personal' && Array.isArray(p.tracks) && p.tracks.length
+  );
+  const totalUserTracks = userPlaylists.reduce((sum, p) => sum + p.tracks.length, 0);
+  if (els.personalDiscoverDesc) {
+    els.personalDiscoverDesc.textContent = totalUserTracks
+      ? `基于你已收藏的 ${totalUserTracks} 首歌曲，智能发掘相似新歌`
+      : '先导入歌单，即可按你的收藏口味发掘新歌';
+  }
+}
+
+function setDiscoverCardLoading(cardEl, loading) {
+  if (!cardEl) return;
+  cardEl.classList.toggle('loading', loading);
+  const cta = cardEl.querySelector('.discover-cta-text');
+  const sp = cardEl.querySelector('.discover-spinner');
+  if (cta) cta.textContent = loading ? '正在随机生成…' : '点击生成 · 换一批';
+  if (sp) sp.classList.toggle('hidden', !loading);
+}
+
+function activateGeneratedPlaylist(playlist, toastText) {
+  playlist.importedAt = Date.now();
+  const existingIdx = state.playlists.findIndex((p) => p.id === playlist.id);
+  if (existingIdx >= 0) {
+    state.playlists[existingIdx] = playlist;
+  } else {
+    state.playlists.unshift(playlist);
+  }
+  state.activePlaylistId = playlist.id;
+  state.filterQuery = '';
+  state.renderLimit = RENDER_PAGE_SIZE;
+  els.trackFilterInput.value = '';
+  savePlaylists();
+
+  engine.loadPlaylist(playlist, { autoPlay: false });
+  renderSavedPlaylists();
+  renderActivePlaylist();
+  showToast(toastText);
+}
+
+async function handleGenerateTrending(region = state.trendingRegion) {
+  showImportError('');
+  setDiscoverCardLoading(els.discoverTrendingBtn, true);
+  if (els.rerollPlaylistBtn) els.rerollPlaylistBtn.disabled = true;
+  try {
+    const playlist = await fetchTrendingPlaylist(region, 30);
+    activateGeneratedPlaylist(playlist, `已随机生成 ${playlist.tracks.length} 首流行热歌`);
+  } catch (err) {
+    showToast(err?.message || '流行推荐生成失败，请稍后重试', 3200);
+  } finally {
+    setDiscoverCardLoading(els.discoverTrendingBtn, false);
+    if (els.rerollPlaylistBtn) els.rerollPlaylistBtn.disabled = false;
+  }
+}
+
+async function handleGeneratePersonal() {
+  showImportError('');
+  setDiscoverCardLoading(els.discoverPersonalBtn, true);
+  if (els.rerollPlaylistBtn) els.rerollPlaylistBtn.disabled = true;
+  try {
+    const playlist = await fetchPersonalRecommendations(state.playlists, 30);
+    activateGeneratedPlaylist(playlist, `已根据你的收藏生成 ${playlist.tracks.length} 首专属推荐`);
+  } catch (err) {
+    showToast(err?.message || '专属推荐生成失败，请先导入歌单', 3400);
+  } finally {
+    setDiscoverCardLoading(els.discoverPersonalBtn, false);
+    if (els.rerollPlaylistBtn) els.rerollPlaylistBtn.disabled = false;
+  }
+}
+
 function renderSavedPlaylists() {
+  updateDiscoverMeta();
   if (!state.playlists.length) {
     els.savedSection.classList.add('hidden');
     return;
@@ -415,10 +507,21 @@ function renderActivePlaylist() {
   const coverSrc = pl.cover || './icons/icon-512.png';
   els.playlistCover.src = coverSrc;
   els.playlistAmbient.style.backgroundImage = `url("${coverSrc}")`;
-  els.playlistTypeTag.textContent = pl.type === 'csv' ? 'EXPORTIFY CSV' : (pl.type || 'playlist').toUpperCase();
+
+  const tagMap = {
+    csv: 'EXPORTIFY CSV',
+    trending: 'TRENDING MIX',
+    personal: 'PERSONAL MIX',
+  };
+  els.playlistTypeTag.textContent = tagMap[pl.type] || (pl.type || 'playlist').toUpperCase();
   els.playlistTitle.textContent = pl.name;
   els.playlistSubtitle.textContent = [pl.subtitle, `${pl.tracks.length} 首曲目`].filter(Boolean).join(' · ');
   els.playlistTruncatedNote.classList.toggle('hidden', !pl.maybeTruncated);
+
+  const isGenerated = Boolean(pl.isGenerated || pl.type === 'trending' || pl.type === 'personal');
+  if (els.rerollPlaylistBtn) {
+    els.rerollPlaylistBtn.classList.toggle('hidden', !isGenerated);
+  }
   els.refreshPlaylistBtn.classList.toggle('hidden', !pl.sourceUrl);
 
   renderTrackList(pl);
@@ -855,6 +958,38 @@ function bindUIEvents() {
     });
   }
 
+  // Random recommendation playlist cards & region switcher
+  if (els.discoverTrendingBtn) {
+    els.discoverTrendingBtn.addEventListener('click', () => {
+      handleGenerateTrending(state.trendingRegion);
+    });
+  }
+
+  if (els.discoverPersonalBtn) {
+    els.discoverPersonalBtn.addEventListener('click', () => {
+      handleGeneratePersonal();
+    });
+  }
+
+  if (els.trendingRegionChips) {
+    els.trendingRegionChips.addEventListener('click', (e) => {
+      const chip = e.target.closest('.region-chip');
+      if (!chip) return;
+      const region = chip.dataset.region || 'mix';
+      state.trendingRegion = region;
+      for (const btn of els.trendingRegionChips.querySelectorAll('.region-chip')) {
+        const isActive = btn === chip;
+        btn.classList.toggle('active', isActive);
+        btn.setAttribute('aria-selected', String(isActive));
+      }
+      updateDiscoverMeta();
+      const active = getActivePlaylist();
+      if (active?.id === 'discover_trending') {
+        handleGenerateTrending(region);
+      }
+    });
+  }
+
   // Playlist actions
   els.playAllBtn.addEventListener('click', () => {
     const pl = getActivePlaylist();
@@ -870,6 +1005,18 @@ function bindUIEvents() {
     const randStart = Math.floor(Math.random() * pl.tracks.length);
     engine.loadPlaylist(pl, { autoPlay: true, startIndex: randStart });
   });
+
+  if (els.rerollPlaylistBtn) {
+    els.rerollPlaylistBtn.addEventListener('click', () => {
+      const pl = getActivePlaylist();
+      if (!pl) return;
+      if (pl.type === 'trending') {
+        handleGenerateTrending(pl.region || state.trendingRegion);
+      } else if (pl.type === 'personal') {
+        handleGeneratePersonal();
+      }
+    });
+  }
 
   els.refreshPlaylistBtn.addEventListener('click', () => {
     const pl = getActivePlaylist();

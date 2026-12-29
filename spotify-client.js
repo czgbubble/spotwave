@@ -84,6 +84,96 @@ export async function importSpotifyLink(rawInput) {
 }
 
 /**
+ * Fetch a freshly shuffled 30-track trending playlist from live charts.
+ * @param {'mix'|'cn'|'global'|'jp'} region
+ */
+export async function fetchTrendingPlaylist(region = 'mix', count = 30) {
+  const params = new URLSearchParams({ region, count: String(count) });
+  const resp = await fetch(`${WORKER_BASE_URL}/api/discover?${params.toString()}`, {
+    signal: AbortSignal.timeout(16000),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(data?.error || `获取流行推荐失败（HTTP ${resp.status}）`);
+  }
+  return data;
+}
+
+/**
+ * Build a personalized random recommendation playlist from the user's saved library.
+ */
+export async function fetchPersonalRecommendations(savedPlaylists, count = 30) {
+  const userPlaylists = (Array.isArray(savedPlaylists) ? savedPlaylists : []).filter(
+    (p) => p && !p.isGenerated && p.type !== 'trending' && p.type !== 'personal' && Array.isArray(p.tracks) && p.tracks.length
+  );
+
+  const allTracks = [];
+  for (const pl of userPlaylists) {
+    for (const tr of pl.tracks) {
+      if (tr?.title) allTracks.push(tr);
+    }
+  }
+
+  if (!allTracks.length) {
+    throw new Error('请先导入至少一个你的 Spotify 歌单或 CSV 收藏，再生成专属推荐');
+  }
+
+  // Shuffle a copy so every tap picks a fresh set of seed tracks & artists
+  const pool = allTracks.slice();
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+
+  const seeds = [];
+  const seenSeedArtists = new Set();
+  for (const tr of pool) {
+    const primaryArtist = String(tr.artist || '').split(/[,/&、]+/)[0]?.trim() || '';
+    const key = primaryArtist.toLowerCase();
+    if (key && seenSeedArtists.has(key) && pool.length > 10) continue;
+    if (key) seenSeedArtists.add(key);
+    seeds.push({ title: tr.title, artist: tr.artist || '' });
+    if (seeds.length >= 6) break;
+  }
+
+  // Weight artists by how often they appear in the user's library, with random jitter
+  const artistFreq = new Map();
+  for (const tr of allTracks) {
+    const primaryArtist = String(tr.artist || '').split(/[,/&、]+/)[0]?.trim();
+    if (!primaryArtist) continue;
+    artistFreq.set(primaryArtist, (artistFreq.get(primaryArtist) || 0) + 1);
+  }
+  const rankedArtists = Array.from(artistFreq.entries())
+    .map(([name, freq]) => ({ name, weight: Math.log2(freq + 1) + Math.random() * 2.2 }))
+    .sort((a, b) => b.weight - a.weight)
+    .slice(0, 6)
+    .map((x) => x.name);
+
+  // Exclude already-owned tracks (capped at 450 random items to keep request tiny & fast)
+  const exclude = pool
+    .slice(0, 450)
+    .map((t) => `${t.title}|${String(t.artist || '').split(/[,/&、]+/)[0] || ''}`);
+
+  const resp = await fetch(`${WORKER_BASE_URL}/api/recommend`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      seeds,
+      artists: rankedArtists,
+      exclude,
+      count,
+    }),
+    signal: AbortSignal.timeout(18000),
+  });
+
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(data?.error || `生成专属推荐失败（HTTP ${resp.status}）`);
+  }
+  return data;
+}
+
+/**
  * Parse an Exportify (or generic Spotify) CSV file locally in the browser.
  * Supports Liked Songs and unlimited track counts (100s–1000s of tracks).
  */

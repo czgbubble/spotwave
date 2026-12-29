@@ -1725,6 +1725,181 @@ a {
 }
 
 /* =========================================================================
+ * Random Recommended Playlists (Discover Section)
+ * ========================================================================= */
+
+.discover-section {
+  margin-bottom: 20px;
+}
+
+.discover-head-row {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.region-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.region-chip {
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.region-chip:hover {
+  color: var(--text-primary);
+}
+
+.region-chip.active {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+.discover-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.discover-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  padding: 15px 16px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  overflow: hidden;
+  transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.discover-card-trending {
+  background:
+    radial-gradient(120% 110% at 100% 0%, rgba(251, 146, 60, 0.16), transparent 62%),
+    var(--bg-surface);
+}
+
+.discover-card-personal {
+  background:
+    radial-gradient(120% 110% at 100% 0%, rgba(29, 185, 84, 0.18), transparent 62%),
+    var(--bg-surface);
+}
+
+.discover-card:hover {
+  transform: translateY(-1px);
+  border-color: var(--border-strong);
+}
+
+.discover-card:active {
+  transform: scale(0.985);
+}
+
+.discover-card.loading {
+  opacity: 0.78;
+  pointer-events: none;
+}
+
+.discover-card-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.discover-icon-badge {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.discover-icon-badge svg {
+  width: 18px;
+  height: 18px;
+}
+
+.discover-icon-badge.trending {
+  background: rgba(251, 146, 60, 0.18);
+  color: #fb923c;
+}
+
+.discover-icon-badge.personal {
+  background: rgba(29, 185, 84, 0.18);
+  color: var(--accent);
+}
+
+.discover-badge-pill {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-secondary);
+}
+
+.discover-card-title {
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.3;
+  margin-bottom: 4px;
+}
+
+.discover-card-desc {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  margin-bottom: 12px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.discover-card-foot {
+  margin-top: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.discover-card-trending .discover-card-foot {
+  color: #fdba74;
+}
+
+.discover-card-personal .discover-card-foot {
+  color: #4ade80;
+}
+
+.discover-spinner {
+  width: 13px;
+  height: 13px;
+  border-width: 2px;
+}
+
+/* =========================================================================
  * Responsive Adjustments
  * ========================================================================= */
 
@@ -1740,6 +1915,15 @@ a {
   }
   .btn-primary {
     width: 100%;
+  }
+  .discover-card {
+    padding: 13px 12px;
+  }
+  .discover-card-title {
+    font-size: 14.5px;
+  }
+  .discover-card-desc {
+    font-size: 12px;
   }
   .playlist-hero-inner {
     flex-direction: column;
@@ -1757,5 +1941,11 @@ a {
   }
   .track-duration {
     display: none;
+  }
+}
+
+@media (max-width: 350px) {
+  .discover-grid {
+    grid-template-columns: 1fr;
   }
 }
