@@ -11,7 +11,7 @@ import {
   parseExportifyCsv,
   fetchTrackLyrics,
   fetchTrackArtwork,
-} from './spotify-client.js?v=2.11.1';
+} from './spotify-client.js?v=2.12.0';
 import {
   listLocalAudios,
   deleteLocalAudio,
@@ -19,14 +19,22 @@ import {
   exportAllLocalAudiosWithData,
   restoreLocalAudioRecord,
   formatBytes,
-} from './local-audio-store.js?v=2.11.1';
-import { foldTraditionalToSimplified } from './zh-fold.js?v=2.11.1';
-import { SpotWaveAudioEngine } from './audio-engine.js?v=2.11.1';
+} from './local-audio-store.js?v=2.12.0';
+import { foldTraditionalToSimplified } from './zh-fold.js?v=2.12.0';
+import { SpotWaveAudioEngine } from './audio-engine.js?v=2.12.0';
 
-const APP_VERSION = 'v2.11.1';
+const APP_VERSION = 'v2.12.0';
 const FAVORITES_PLAYLIST_ID = 'local_favorites';
 const PLAYLISTS_STORAGE_KEY = 'spotwave_playlists_v1';
 const ACTIVE_PLAYLIST_KEY = 'spotwave_active_playlist_v1';
+const DOWNLOAD_SITES_KEY = 'spotwave_download_sites_v1';
+const DEFAULT_DOWNLOAD_SITES = [
+  {
+    id: 'site_fangpiw',
+    name: '放屁音乐网 (fangpiw.com)',
+    url: 'https://www.fangpiw.com/',
+  },
+];
 const RENDER_PAGE_SIZE = 120;
 
 const audioEl = document.getElementById('audio-engine');
@@ -47,6 +55,7 @@ const state = {
   activeLyricIdx: -1,
   sourceModalTrack: null,
   pickerTrack: null,
+  downloadSites: [],
 };
 
 // DOM references
@@ -143,6 +152,12 @@ const els = {
 
   settingsModal: document.getElementById('settings-modal'),
   preferredSourceSelect: document.getElementById('preferred-source-select'),
+  downloadSitesList: document.getElementById('download-sites-list'),
+  downloadSitesSummary: document.getElementById('download-sites-summary'),
+  resetDownloadSitesBtn: document.getElementById('btn-reset-download-sites'),
+  downloadSiteForm: document.getElementById('download-site-form'),
+  downloadSiteNameInput: document.getElementById('download-site-name-input'),
+  downloadSiteUrlInput: document.getElementById('download-site-url-input'),
   localAudioSummary: document.getElementById('local-audio-summary'),
   localAudioList: document.getElementById('local-audio-list'),
   clearLocalAudiosBtn: document.getElementById('btn-clear-local-audios'),
@@ -176,6 +191,9 @@ const els = {
   bindLocalFileBtn: document.getElementById('btn-bind-local-file'),
   customAudioUrlInput: document.getElementById('custom-audio-url-input'),
   bindCustomUrlBtn: document.getElementById('btn-bind-custom-url'),
+  copyTrackForDownloadBtn: document.getElementById('btn-copy-track-for-download'),
+  manageDownloadSitesBtn: document.getElementById('btn-manage-download-sites'),
+  sourceDownloadSitesList: document.getElementById('source-download-sites-list'),
   sourceFilterPills: document.getElementById('source-filter-pills'),
   sourceCandidatesList: document.getElementById('source-candidates-list'),
 
@@ -234,6 +252,116 @@ function savePlaylists() {
 function getActivePlaylist() {
   if (!state.playlists.length) return null;
   return state.playlists.find((p) => p.id === state.activePlaylistId) || state.playlists[0];
+}
+
+function normalizeDownloadSiteUrl(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(withProto);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
+function loadDownloadSites() {
+  try {
+    const raw = localStorage.getItem(DOWNLOAD_SITES_KEY);
+    if (raw === null) return DEFAULT_DOWNLOAD_SITES.map((s) => ({ ...s }));
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return DEFAULT_DOWNLOAD_SITES.map((s) => ({ ...s }));
+    return parsed
+      .map((s) => {
+        const url = normalizeDownloadSiteUrl(s?.url);
+        if (!url) return null;
+        const name = String(s?.name || '').trim() || new URL(url).hostname;
+        return { id: String(s?.id || `site_${Date.now().toString(36)}`), name, url };
+      })
+      .filter(Boolean);
+  } catch {
+    return DEFAULT_DOWNLOAD_SITES.map((s) => ({ ...s }));
+  }
+}
+
+function saveDownloadSites() {
+  try {
+    localStorage.setItem(DOWNLOAD_SITES_KEY, JSON.stringify(state.downloadSites));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function renderDownloadSites() {
+  const sites = state.downloadSites || [];
+
+  // 1. Settings modal full manager list
+  if (els.downloadSitesList) {
+    els.downloadSitesList.innerHTML = '';
+    if (els.downloadSitesSummary) {
+      els.downloadSitesSummary.textContent = `已保存 ${sites.length} 个常用网站 · 点开即可下载 MP3/FLAC`;
+    }
+    if (els.resetDownloadSitesBtn) {
+      const hasDefault = sites.some((s) => s.url === DEFAULT_DOWNLOAD_SITES[0].url);
+      els.resetDownloadSitesBtn.classList.toggle('hidden', hasDefault && sites.length > 0);
+    }
+
+    if (!sites.length) {
+      els.downloadSitesList.innerHTML =
+        '<p class="field-hint">暂无下载网站，可在下方添加，或点「恢复默认」重新加入 fangpiw.com。</p>';
+    } else {
+      sites.forEach((site, idx) => {
+        const row = document.createElement('div');
+        row.className = 'local-library-item';
+        row.innerHTML = `
+          <div class="local-library-meta">
+            <div class="local-library-name">${escapeHtml(site.name)}</div>
+            <div class="local-library-sub">${escapeHtml(site.url)}</div>
+          </div>
+          <div class="pin-actions">
+            <a class="download-site-open-link" href="${escapeAttr(site.url)}" target="_blank" rel="noopener noreferrer">打开 ↗</a>
+            <button class="track-switch-btn danger" type="button" aria-label="删除此网站">删除</button>
+          </div>
+        `;
+        row.querySelector('.track-switch-btn.danger').addEventListener('click', async () => {
+          const ok = await askConfirm({
+            title: '删除下载网站',
+            message: `确定要从常用列表移除「${site.name}」吗？`,
+            confirmText: '确认删除',
+          });
+          if (!ok) return;
+          state.downloadSites.splice(idx, 1);
+          saveDownloadSites();
+          renderDownloadSites();
+          showToast(`已移除「${site.name}」`);
+        });
+        els.downloadSitesList.appendChild(row);
+      });
+    }
+  }
+
+  // 2. Source modal quick chip list
+  if (els.sourceDownloadSitesList) {
+    els.sourceDownloadSitesList.innerHTML = '';
+    if (!sites.length) {
+      const empty = document.createElement('span');
+      empty.className = 'local-library-summary';
+      empty.textContent = '暂无常用网站，点右上角「+ 管理网站」添加';
+      els.sourceDownloadSitesList.appendChild(empty);
+    } else {
+      for (const site of sites) {
+        const a = document.createElement('a');
+        a.className = 'source-download-chip';
+        a.href = site.url;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.textContent = `${site.name} ↗`;
+        els.sourceDownloadSitesList.appendChild(a);
+      }
+    }
+  }
 }
 
 /* =========================================================================
@@ -332,7 +460,9 @@ function showImportError(msg) {
  * ========================================================================= */
 
 function init() {
+  state.downloadSites = loadDownloadSites();
   renderSampleChips();
+  renderDownloadSites();
   initSettingsUI();
   bindUIEvents();
   bindEngineEvents();
@@ -1302,6 +1432,7 @@ async function openSourceModalForTrack(track, trackIndex) {
 
   els.sourceModal.classList.remove('hidden');
 
+  renderDownloadSites();
   renderSourceFilterPills('auto');
   await searchSourcesForModal('auto', true);
 }
@@ -1946,6 +2077,7 @@ function bindUIEvents() {
         settings: loadSettings(),
         activePlaylistId: state.activePlaylistId,
         playlists: state.playlists,
+        downloadSites: state.downloadSites,
         pinnedSources,
         localAudios,
       };
@@ -2029,9 +2161,26 @@ function bindUIEvents() {
         }
       }
 
+      if (Array.isArray(data.downloadSites)) {
+        const seenUrls = new Set(state.downloadSites.map((s) => s.url));
+        for (const rawSite of data.downloadSites) {
+          const url = normalizeDownloadSiteUrl(rawSite?.url);
+          if (!url || seenUrls.has(url)) continue;
+          const name = String(rawSite?.name || '').trim() || new URL(url).hostname;
+          state.downloadSites.push({
+            id: String(rawSite?.id || `site_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`),
+            name,
+            url,
+          });
+          seenUrls.add(url);
+        }
+        saveDownloadSites();
+      }
+
       const restoredPins = engine.importPinnedSources(data.pinnedSources || {});
 
       initSettingsUI();
+      renderDownloadSites();
       const active = getActivePlaylist();
       if (active) {
         engine.loadPlaylist(active, { autoPlay: false });
@@ -2500,11 +2649,92 @@ function bindUIEvents() {
 
   const openSettings = () => {
     initSettingsUI();
+    renderDownloadSites();
     els.settingsModal.classList.remove('hidden');
     checkWorkerVersion();
     renderLocalAudioLibrary();
   };
   els.settingsBtn.addEventListener('click', openSettings);
+
+  if (els.downloadSiteForm) {
+    els.downloadSiteForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const rawUrl = els.downloadSiteUrlInput?.value || '';
+      const url = normalizeDownloadSiteUrl(rawUrl);
+      if (!url) {
+        showToast('请输入有效的网站地址（例如 https://www.fangpiw.com/）');
+        els.downloadSiteUrlInput?.focus();
+        return;
+      }
+      if (state.downloadSites.some((s) => s.url === url)) {
+        showToast('这个网站已经在列表里了');
+        return;
+      }
+      const rawName = String(els.downloadSiteNameInput?.value || '').trim();
+      const name = rawName || new URL(url).hostname;
+      state.downloadSites.push({
+        id: `site_${Date.now().toString(36)}`,
+        name,
+        url,
+      });
+      saveDownloadSites();
+      renderDownloadSites();
+      if (els.downloadSiteNameInput) els.downloadSiteNameInput.value = '';
+      if (els.downloadSiteUrlInput) els.downloadSiteUrlInput.value = '';
+      showToast(`已添加下载网站「${name}」`);
+    });
+  }
+
+  if (els.resetDownloadSitesBtn) {
+    els.resetDownloadSitesBtn.addEventListener('click', () => {
+      const seenUrls = new Set(state.downloadSites.map((s) => s.url));
+      for (const def of DEFAULT_DOWNLOAD_SITES) {
+        if (!seenUrls.has(def.url)) {
+          state.downloadSites.unshift({ ...def });
+        }
+      }
+      saveDownloadSites();
+      renderDownloadSites();
+      showToast('已恢复默认下载网站');
+    });
+  }
+
+  if (els.copyTrackForDownloadBtn) {
+    els.copyTrackForDownloadBtn.addEventListener('click', async () => {
+      const track = state.sourceModalTrack?.track;
+      if (!track?.title) return;
+      const text = [track.title, track.artist].filter(Boolean).join(' ');
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast(`已复制「${text}」，去网站粘贴搜索即可`);
+      } catch {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand('copy');
+          showToast(`已复制「${text}」，去网站粘贴搜索即可`);
+        } catch {
+          showToast(`歌名：${text}`);
+        }
+        ta.remove();
+      }
+    });
+  }
+
+  if (els.manageDownloadSitesBtn) {
+    els.manageDownloadSitesBtn.addEventListener('click', () => {
+      els.sourceModal?.classList.add('hidden');
+      openSettings();
+      setTimeout(() => {
+        els.downloadSiteForm?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        els.downloadSiteUrlInput?.focus();
+      }, 120);
+    });
+  }
 
   els.preferredSourceSelect.addEventListener('change', (e) => {
     saveSettings({ preferredSource: e.target.value });

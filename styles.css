@@ -2126,6 +2126,127 @@ a {
   margin-top: 2px;
 }
 
+.source-download-box {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-subtle);
+}
+
+.source-download-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 7px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.source-download-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.source-download-mini-btn {
+  min-height: 24px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+
+.source-download-mini-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.source-download-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.source-download-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #86efac;
+  background: rgba(29, 185, 84, 0.12);
+  border: 1px solid rgba(29, 185, 84, 0.35);
+  text-decoration: none;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.source-download-chip:hover {
+  background: rgba(29, 185, 84, 0.22);
+  border-color: var(--accent);
+}
+
+.download-site-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.download-site-form input {
+  width: 100%;
+  min-width: 0;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  padding: 9px 11px;
+  font-size: 16px;
+  color: var(--text-primary);
+  outline: none;
+}
+
+.download-site-form input:focus {
+  border-color: var(--accent);
+}
+
+.download-site-form input::placeholder {
+  color: var(--text-muted);
+}
+
+.download-site-form .btn-primary {
+  width: 100%;
+  min-height: 38px;
+  font-size: 13px;
+}
+
+.download-site-open-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #86efac;
+  background: rgba(29, 185, 84, 0.14);
+  border: 1px solid rgba(29, 185, 84, 0.35);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.download-site-open-link:hover {
+  background: rgba(29, 185, 84, 0.24);
+  border-color: var(--accent);
+}
+
 /* =========================================================================
  * Favorites Heart, Single-Track Delete, Backup & Export Modals
  * ========================================================================= */
