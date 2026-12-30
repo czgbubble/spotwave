@@ -52,10 +52,10 @@ export default {
           {
             ok: true,
             service: 'spotwave-worker',
-            version: '2.4.0',
+            version: '2.5.0',
             whitelist: Array.from(ALLOWED_ORIGINS),
             sources: ['netease', 'kuwo', 'kugou', 'jiosaavn', 'soundcloud', 'audius'],
-            features: ['spotify-embed', 'resolve-6-sources', 'discover-trending', 'recommend-personal', 'track-search', 'zh-st-folding'],
+            features: ['spotify-embed', 'resolve-6-sources', 'discover-trending', 'recommend-personal', 'track-search', 'original-first-search', 'zh-st-folding'],
             ts: Date.now(),
           },
           200,
@@ -1887,129 +1887,339 @@ async function generatePersonalRecommendations(payload) {
 }
 
 /* =========================================================================
- * 7. Interactive Track Catalog Search (NetEase + iTunes Parallel Merge)
+ * 7. Interactive Track Catalog Search (Regional Apple/iTunes + NetEase Original-First)
  * ========================================================================= */
 
-async function searchTracksCatalog(query, limit = 20) {
+const SEARCH_NO_VOCAL_EXTRA = [
+  'オルゴール',
+  'ピアノ',
+  'inst version',
+  'piano collection',
+  '轻音乐',
+  '钢琴',
+  '吉他',
+  '提琴',
+  '古筝',
+  '笛子',
+  '口琴',
+  '二胡',
+  '演奏',
+  'relaxing',
+  'coffee',
+  'study music',
+  'sleep music',
+  'lullaby',
+  'bgm',
+  'pop beat',
+  'beat',
+  '片段',
+  '试听',
+  '3d环绕',
+  '环绕版',
+];
+
+const SEARCH_COVER_EXTRA = [
+  'originally performed by',
+  '女版',
+  '男版',
+  '港风',
+  '纯净女声',
+  '深情版',
+  '沙哑版',
+  '空灵版',
+  '遗憾版',
+  '失恋版',
+  'emo版',
+  '正式版',
+  '粤语版',
+  '摇滚版',
+  'r&b版',
+  'dj',
+  '0.8x',
+  '0.9x',
+  '1.1x',
+  '1.2x',
+  '倍速',
+  '降调',
+  '升调',
+  '咚鼓',
+  '卡点',
+  '合唱版',
+  '蒙面歌王',
+  '好声音',
+  '我是歌手',
+  '声生不息',
+  '治愈',
+  '温柔',
+  '烟嗓',
+];
+
+const ALLOWED_EDITION_PAREN_RE =
+  /album|single|remaster|explicit|clean|deluxe|bonus|edition|movie|film|drama|ost|theme|电影|电视|动画|剧集|主题曲|片尾曲|片头曲|插曲|影视|官方|完整|原声|中文|日文|英文|国语|粤语|日语|英语|featured|feat\.?|ft\.?/i;
+
+function classifySearchVariant(item, qFoldedLower) {
+  const titleFolded = foldTraditionalToSimplified(item.title || '').toLowerCase();
+  const artistFolded = foldTraditionalToSimplified(item.artist || '').toLowerCase();
+  const albumFolded = foldTraditionalToSimplified(item.album || '').toLowerCase();
+  const fullFolded = `${titleFolded} ${artistFolded} ${albumFolded}`;
+
+  const hitAny = (words) => {
+    for (const w of words) {
+      if (hasWordToken(fullFolded, w) && !hasWordToken(qFoldedLower, w)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  if (hitAny(NO_VOCAL_WORDS) || hitAny(SEARCH_NO_VOCAL_EXTRA)) {
+    return 'no_vocal';
+  }
+  if (hitAny(STRONG_VARIANT_WORDS) || hitAny(SEARCH_COVER_EXTRA)) {
+    return 'cover';
+  }
+
+  // Catch sneaky NetEase / iTunes cover tags like "(R&B版)" / "(港风女声版)" / "（治愈版）"
+  const parenMatches = titleFolded.match(/[\(\[（【]([^)\]）】]+)[\)\]）】]/g) || [];
+  for (const seg of parenMatches) {
+    const inner = seg.slice(1, -1).trim();
+    if (!inner) continue;
+    if (/(?:live|现场|演唱会|巡演|unplugged|acoustic)/i.test(inner) && !/(?:live|现场|演唱会)/i.test(qFoldedLower)) {
+      return 'live';
+    }
+    if (/(?:版|ver\.?|cover|remix|dj|翻唱|原唱|钢琴|吉他|伴奏|纯音乐|0\.\dx|1\.\dx)$/i.test(inner)) {
+      if (!ALLOWED_EDITION_PAREN_RE.test(inner) && !qFoldedLower.includes(inner)) {
+        return 'cover';
+      }
+    }
+  }
+
+  if (
+    hitAny(['live', 'concert', 'unplugged', 'acoustic', '现场', '演唱会', '巡回', '巡演']) ||
+    (/\(live\b/i.test(titleFolded) && !qFoldedLower.includes('live'))
+  ) {
+    return 'live';
+  }
+
+  if (hitAny(SECONDARY_VARIANT_WORDS)) {
+    return 'cover';
+  }
+
+  return '';
+}
+
+async function fetchItunesCatalog(query, country, limit, originTag) {
+  try {
+    const url = `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&media=music&entity=song&country=${country}&limit=${limit}`;
+    const r = await fetch(url, { signal: AbortSignal.timeout(4200) });
+    if (!r.ok) return [];
+    const rows = (await r.json())?.results || [];
+    return rows
+      .filter((x) => x?.trackName)
+      .map((x, idx) => ({
+        id: makeTrackId('sr_it', x.trackName, x.artistName || ''),
+        uri: '',
+        title: x.trackName,
+        artist: x.artistName || '',
+        album: x.collectionName || '',
+        durationMs: Number(x.trackTimeMillis || 0),
+        explicit: x.trackExplicitness === 'explicit',
+        previewUrl: x.previewUrl || null,
+        cover: String(x.artworkUrl100 || '').replace('100x100bb', '600x600bb'),
+        _origin: originTag,
+        _catalog: 'apple',
+        _rank: idx,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+async function fetchNeteaseCatalog(query, limit = 16) {
+  try {
+    const sr = await fetch('https://music.163.com/api/cloudsearch/pc', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'User-Agent': DESKTOP_UA,
+        Referer: 'https://music.163.com/',
+      },
+      body: `s=${encodeURIComponent(query)}&type=1&limit=${limit}`,
+      signal: AbortSignal.timeout(4500),
+    });
+    if (!sr.ok) return [];
+    const sj = await sr.json();
+    const rows = Array.isArray(sj?.result?.songs) ? sj.result.songs : [];
+    return rows
+      .filter((s) => s?.name)
+      .map((s, idx) => {
+        const artist = Array.isArray(s.ar) ? s.ar.map((a) => a.name).filter(Boolean).join(', ') : '';
+        return {
+          id: makeTrackId('sr_ne', s.name, artist),
+          uri: '',
+          title: s.name,
+          artist,
+          album: s.al?.name || '',
+          durationMs: Number(s.dt || 0),
+          explicit: false,
+          previewUrl: null,
+          cover: (s.al?.picUrl || '').replace(/^http:\/\//i, 'https://'),
+          _origin: 'netease',
+          _catalog: 'netease',
+          _rank: idx,
+        };
+      });
+  } catch {
+    return [];
+  }
+}
+
+async function searchTracksCatalog(query, limit = 24) {
   const cleanQ = String(query || '').trim();
   const qNorm = normalizeText(cleanQ);
-  const qLower = cleanQ.toLowerCase();
+  const qFoldedLower = foldTraditionalToSimplified(cleanQ).toLowerCase();
+  const hasKana = /[\u3040-\u30ff]/.test(cleanQ);
+  const hasHan = /[\u3400-\u9fff]/.test(cleanQ);
+  const hasCjk = hasKana || hasHan;
 
-  const [neItems, itItems] = await Promise.all([
-    (async () => {
-      try {
-        const sr = await fetch('https://music.163.com/api/cloudsearch/pc', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/x-www-form-urlencoded',
-            'User-Agent': DESKTOP_UA,
-            Referer: 'https://music.163.com/',
-          },
-          body: `s=${encodeURIComponent(cleanQ)}&type=1&limit=16`,
-          signal: AbortSignal.timeout(4500),
-        });
-        if (!sr.ok) return [];
-        const sj = await sr.json();
-        const rows = Array.isArray(sj?.result?.songs) ? sj.result.songs : [];
-        return rows
-          .filter((s) => s?.name)
-          .map((s, idx) => {
-            const artist = Array.isArray(s.ar) ? s.ar.map((a) => a.name).filter(Boolean).join(', ') : '';
-            return {
-              id: makeTrackId('sr_ne', s.name, artist),
-              uri: '',
-              title: s.name,
-              artist,
-              album: s.al?.name || '',
-              durationMs: Number(s.dt || 0),
-              explicit: false,
-              previewUrl: null,
-              cover: (s.al?.picUrl || '').replace(/^http:\/\//i, 'https://'),
-              _origin: 'netease',
-              _rank: idx,
-            };
-          });
-      } catch {
-        return [];
-      }
-    })(),
-    (async () => {
-      try {
-        const r = await fetch(
-          `https://itunes.apple.com/search?term=${encodeURIComponent(cleanQ)}&media=music&entity=song&limit=14`,
-          { signal: AbortSignal.timeout(4200) }
-        );
-        if (!r.ok) return [];
-        const rows = (await r.json())?.results || [];
-        return rows
-          .filter((x) => x?.trackName)
-          .map((x, idx) => ({
-            id: makeTrackId('sr_it', x.trackName, x.artistName || ''),
-            uri: '',
-            title: x.trackName,
-            artist: x.artistName || '',
-            album: x.collectionName || '',
-            durationMs: Number(x.trackTimeMillis || 0),
-            explicit: x.trackExplicitness === 'explicit',
-            previewUrl: x.previewUrl || null,
-            cover: String(x.artworkUrl100 || '').replace('100x100bb', '600x600bb'),
-            _origin: 'itunes',
-            _rank: idx,
-          }));
-      } catch {
-        return [];
-      }
-    })(),
-  ]);
+  const jobs = [fetchNeteaseCatalog(cleanQ, 16), fetchItunesCatalog(cleanQ, 'US', hasCjk ? 10 : 14, 'itunes_us')];
+  if (hasCjk) {
+    jobs.push(fetchItunesCatalog(cleanQ, 'TW', 14, 'itunes_tw'));
+  }
+  if (hasKana) {
+    jobs.push(fetchItunesCatalog(cleanQ, 'JP', 12, 'itunes_jp'));
+  } else if (hasHan) {
+    jobs.push(fetchItunesCatalog(cleanQ, 'JP', 8, 'itunes_jp'));
+  }
 
-  const combined = [...neItems, ...itItems];
+  const batches = await Promise.all(jobs);
+  const combined = batches.flat().map((item) => ({
+    ...item,
+    _variantType: classifySearchVariant(item, qFoldedLower),
+    _titleNorm: normalizeText(item.title),
+    _artistNorm: normalizeText(item.artist),
+  }));
+
+  // Count how many official / non-variant entries each artist has across storefronts & albums.
+  // Original artists usually appear across studio + live albums and multiple storefronts,
+  // while random cover uploaders only appear once.
+  const artistFreq = new Map();
+  const artistSeenAlbum = new Set();
+  for (const item of combined) {
+    if (!item._artistNorm) continue;
+    const isTrustworthy = item._catalog === 'apple' || !item._variantType;
+    if (!isTrustworthy) continue;
+    const dedupeTag = `${item._artistNorm}::${normalizeText(item.album || item.title)}`;
+    if (artistSeenAlbum.has(dedupeTag)) continue;
+    artistSeenAlbum.add(dedupeTag);
+    artistFreq.set(item._artistNorm, Math.min(6, (artistFreq.get(item._artistNorm) || 0) + 1));
+  }
+
   const scored = combined.map((item) => {
-    const titleNorm = normalizeText(item.title);
-    const artistNorm = normalizeText(item.artist);
+    const { _titleNorm: titleNorm, _artistNorm: artistNorm, _variantType: variantType } = item;
     const fullNorm = `${titleNorm} ${artistNorm}`.trim();
-    let score = 30 - item._rank * 1.4;
 
-    if (titleNorm === qNorm) score += 45;
-    else if (titleNorm.includes(qNorm) || qNorm.includes(titleNorm)) score += 26;
-    if (artistNorm && qNorm.includes(artistNorm)) score += 24;
-    score += Math.round(tokenOverlap(qNorm, fullNorm) * 28);
+    let score = 26 - item._rank * 1.5;
+    if (item._origin === 'itunes_tw' && hasHan) {
+      score = 40 - item._rank * 2.2 + 16;
+    } else if (item._origin === 'itunes_jp' && hasKana) {
+      score = 40 - item._rank * 2.2 + 16;
+    } else if (item._origin === 'itunes_jp' && hasHan) {
+      score = 34 - item._rank * 2.0 + 8;
+    } else if (item._origin === 'itunes_us' && !hasCjk) {
+      score = 40 - item._rank * 2.2 + 16;
+    } else if (item._origin === 'itunes_us' && hasCjk) {
+      score = 26 - item._rank * 1.6;
+    }
 
-    // Demote karaoke/covers/remixes unless the user explicitly typed those keywords (S/T folded)
-    const rawLower = foldTraditionalToSimplified(`${item.title} ${item.artist}`).toLowerCase();
-    const qFoldedLower = foldTraditionalToSimplified(qLower);
-    for (const bad of NO_VOCAL_WORDS) {
-      if (hasWordToken(rawLower, bad) && !hasWordToken(qFoldedLower, bad)) {
-        score -= 48;
-        break;
-      }
+    if (titleNorm === qNorm) score += 36;
+    else if (titleNorm && (titleNorm.includes(qNorm) || qNorm.includes(titleNorm))) score += 22;
+
+    if (artistNorm && qNorm.includes(artistNorm)) score += 26;
+    score += Math.round(tokenOverlap(qNorm, fullNorm) * 26);
+
+    // Consensus boost for clean tracks by artists appearing across multiple albums/storefronts
+    const aCount = artistFreq.get(artistNorm) || 0;
+    if (!variantType && aCount >= 2) {
+      score += Math.min(20, (aCount - 1) * 7);
     }
-    for (const bad of STRONG_VARIANT_WORDS) {
-      if (hasWordToken(rawLower, bad) && !hasWordToken(qFoldedLower, bad)) {
-        score -= 26;
-        break;
-      }
+
+    // Prefer studio-length clean originals from official Apple/iTunes catalog
+    if (!variantType && item.durationMs >= 60000 && item.durationMs <= 600000) {
+      score += 8;
     }
-    // Slight preference for NetEase metadata on CJK queries (often matches our primary 320k source directly)
-    if (item._origin === 'netease') score += 3;
+    if (!variantType && item._catalog === 'apple') {
+      score += 6;
+    }
+
+    // Strongly demote non-vocal, covers, and live versions unless explicitly requested
+    if (variantType === 'no_vocal') score -= 75;
+    else if (variantType === 'cover') score -= 60;
+    else if (variantType === 'live') score -= 34;
+
     return { item, score };
   });
 
   scored.sort((a, b) => b.score - a.score);
 
-  const seen = new Set();
+  const seenKeys = new Set();
+  const keptForMirrorDedupe = [];
   const tracks = [];
+  let originalCount = 0;
+  let variantCount = 0;
+
   for (const { item } of scored) {
     const key = trackDedupeKey(item.title, item.artist);
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    const { _origin, _rank, ...cleanTrack } = item;
-    tracks.push(cleanTrack);
+    if (!key || seenKeys.has(key)) continue;
+
+    // Dedupe CJK vs Romanized artist mirror from different storefronts (e.g. "富士山下 - 陳奕迅" vs "富士山下 - Eason Chan")
+    if (hasCjk && item._titleNorm && item.durationMs > 0) {
+      const itemHasCjkArtist = /[\u3040-\u9fff]/.test(item.artist || '');
+      const isMirror = keptForMirrorDedupe.some(
+        (prev) =>
+          prev._titleNorm === item._titleNorm &&
+          prev._variantType === item._variantType &&
+          Math.abs((prev.durationMs || 0) - item.durationMs) <= 2000 &&
+          prev.hasCjkArtist &&
+          !itemHasCjkArtist
+      );
+      if (isMirror) continue;
+      keptForMirrorDedupe.push({
+        _titleNorm: item._titleNorm,
+        _variantType: item._variantType,
+        durationMs: item.durationMs,
+        hasCjkArtist: itemHasCjkArtist,
+      });
+    }
+
+    seenKeys.add(key);
+    const {
+      _origin,
+      _catalog,
+      _rank,
+      _variantType,
+      _titleNorm,
+      _artistNorm,
+      ...cleanTrack
+    } = item;
+    const isOriginal = !_variantType;
+    if (isOriginal) originalCount++;
+    else variantCount++;
+
+    tracks.push({
+      ...cleanTrack,
+      catalog: _catalog,
+      variantType: _variantType,
+      isOriginal,
+    });
     if (tracks.length >= limit) break;
   }
 
   return {
     query: cleanQ,
     count: tracks.length,
+    originalCount,
+    variantCount,
     tracks,
   };
 }

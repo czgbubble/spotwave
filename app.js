@@ -23,7 +23,7 @@ import {
 import { foldTraditionalToSimplified } from './zh-fold.js';
 import { SpotWaveAudioEngine } from './audio-engine.js';
 
-const APP_VERSION = 'v2.9.0';
+const APP_VERSION = 'v2.10.0';
 const FAVORITES_PLAYLIST_ID = 'local_favorites';
 const PLAYLISTS_STORAGE_KEY = 'spotwave_playlists_v1';
 const ACTIVE_PLAYLIST_KEY = 'spotwave_active_playlist_v1';
@@ -40,6 +40,7 @@ const state = {
   renderLimit: RENDER_PAGE_SIZE,
   trendingRegion: 'mix',
   searchResults: [],
+  searchOriginalOnly: true,
   isSeeking: false,
   showingLyrics: false,
   currentLyrics: null, // { trackId, synced, lines }
@@ -165,6 +166,8 @@ const els = {
   newPlaylistRow: document.getElementById('new-playlist-row'),
   newPlaylistNameInput: document.getElementById('new-playlist-name-input'),
   confirmNewPlaylistBtn: document.getElementById('btn-confirm-new-playlist'),
+  searchOriginalOnlyBtn: document.getElementById('btn-search-original-only'),
+  searchFilterStats: document.getElementById('search-filter-stats'),
   searchResultsList: document.getElementById('search-results-list'),
 
   sourceModal: document.getElementById('source-modal'),
@@ -2237,28 +2240,73 @@ function bindUIEvents() {
 
   const renderSearchResults = () => {
     if (!els.searchResultsList) return;
-    const tracks = state.searchResults || [];
+    const allTracks = state.searchResults || [];
     els.searchResultsList.innerHTML = '';
 
-    if (!tracks.length) {
+    if (els.searchOriginalOnlyBtn) {
+      els.searchOriginalOnlyBtn.classList.toggle('active', state.searchOriginalOnly);
+      els.searchOriginalOnlyBtn.setAttribute('aria-pressed', state.searchOriginalOnly ? 'true' : 'false');
+    }
+
+    if (!allTracks.length) {
+      if (els.searchFilterStats) els.searchFilterStats.textContent = '';
       els.searchResultsList.innerHTML = '<p class="field-hint">未找到相关歌曲，请换个关键词（如“歌名 歌手”）试试。</p>';
       return;
+    }
+
+    const originalOnlyTracks = allTracks.filter((tr) => !tr.variantType);
+    const hiddenCount = allTracks.length - originalOnlyTracks.length;
+    let displayTracks = allTracks;
+    let autoRelaxed = false;
+
+    if (state.searchOriginalOnly) {
+      if (originalOnlyTracks.length > 0) {
+        displayTracks = originalOnlyTracks;
+      } else {
+        autoRelaxed = true;
+      }
+    }
+
+    if (els.searchFilterStats) {
+      if (autoRelaxed) {
+        els.searchFilterStats.textContent = `未找到明确原曲，已显示全部 ${allTracks.length} 首`;
+      } else if (state.searchOriginalOnly && hiddenCount > 0) {
+        els.searchFilterStats.textContent = `已隐藏 ${hiddenCount} 首翻唱/Live`;
+      } else if (!state.searchOriginalOnly && hiddenCount > 0) {
+        els.searchFilterStats.textContent = `共 ${allTracks.length} 首（含 ${hiddenCount} 首翻唱/Live）`;
+      } else {
+        els.searchFilterStats.textContent = `共 ${displayTracks.length} 首结果`;
+      }
     }
 
     const targetId = els.searchTargetPlaylist?.value || FAVORITES_PLAYLIST_ID;
     const targetPl = state.playlists.find((p) => p.id === targetId) || null;
 
-    tracks.forEach((tr, idx) => {
+    displayTracks.forEach((tr, idx) => {
       const alreadyAdded = targetPl ? isTrackInPlaylist(targetPl, tr) : false;
       const row = document.createElement('div');
       row.className = 'search-result-row';
       const durText = tr.durationMs > 0 ? ` · ${formatTime(tr.durationMs / 1000)}` : '';
       const subParts = [tr.artist || '未知歌手', tr.album].filter(Boolean).join(' · ');
 
+      let tagHtml = '';
+      if (tr.variantType === 'no_vocal') {
+        tagHtml = '<span class="search-tag search-tag-inst">纯音乐/伴奏</span>';
+      } else if (tr.variantType === 'cover') {
+        tagHtml = '<span class="search-tag search-tag-cover">翻唱/改编</span>';
+      } else if (tr.variantType === 'live') {
+        tagHtml = '<span class="search-tag search-tag-live">Live</span>';
+      } else if (tr.catalog === 'apple') {
+        tagHtml = '<span class="search-tag search-tag-orig">原曲目录</span>';
+      }
+
       row.innerHTML = `
         <img class="search-result-cover" src="${escapeAttr(tr.cover || './icons/icon-192.png')}" alt="" loading="lazy" />
         <div class="search-result-main">
-          <div class="search-result-title">${escapeHtml(tr.title)}</div>
+          <div class="search-title-row">
+            <div class="search-result-title">${escapeHtml(tr.title)}</div>
+            ${tagHtml}
+          </div>
           <div class="search-result-sub">${escapeHtml(subParts)}${durText}</div>
         </div>
         <div class="search-result-actions">
@@ -2278,10 +2326,10 @@ function bindUIEvents() {
           isGenerated: true,
           name: '搜索试听',
           cover: tr.cover || './icons/icon-512.png',
-          tracks: tracks.slice(),
+          tracks: displayTracks.slice(),
         };
         engine.loadPlaylist(previewPl, { autoPlay: true, startIndex: idx });
-        showToast(`正在匹配并播放《${tr.title}》`);
+        showToast(`正在匹配《${tr.title}》（无免费音源可加入后导入本地音频）`);
       });
 
       row.querySelector('.search-add-btn').addEventListener('click', () => {
@@ -2369,6 +2417,13 @@ function bindUIEvents() {
     });
   }
 
+  if (els.searchOriginalOnlyBtn) {
+    els.searchOriginalOnlyBtn.addEventListener('click', () => {
+      state.searchOriginalOnly = !state.searchOriginalOnly;
+      renderSearchResults();
+    });
+  }
+
   const runOnlineSearch = async (rawQuery) => {
     const q = String(rawQuery || '').trim();
     if (!q) {
@@ -2383,12 +2438,15 @@ function bindUIEvents() {
       btn.querySelector('.btn-label').textContent = '搜索中';
       btn.querySelector('.spinner').classList.remove('hidden');
     }
+    if (els.searchFilterStats) {
+      els.searchFilterStats.textContent = '';
+    }
     if (els.searchResultsList) {
-      els.searchResultsList.innerHTML = '<p class="field-hint">正在搜索全网曲库…</p>';
+      els.searchResultsList.innerHTML = '<p class="field-hint">正在搜索官方原曲目录…</p>';
     }
 
     try {
-      const res = await searchSongs(q, 20);
+      const res = await searchSongs(q, 30);
       state.searchResults = Array.isArray(res?.tracks) ? res.tracks : [];
       renderSearchResults();
     } catch (err) {
