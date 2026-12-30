@@ -5,7 +5,7 @@
  *   - LRCLIB synced lyrics & iTunes artwork enrichment
  */
 
-import { foldTraditionalToSimplified } from './zh-fold.js';
+import { foldTraditionalToSimplified } from './zh-fold.js?v=2.11.1';
 
 const SETTINGS_KEY = 'spotwave_settings_v2';
 export const WORKER_BASE_URL = 'https://black-dream-3d8e.lanyan6459.workers.dev';

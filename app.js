@@ -11,7 +11,7 @@ import {
   parseExportifyCsv,
   fetchTrackLyrics,
   fetchTrackArtwork,
-} from './spotify-client.js';
+} from './spotify-client.js?v=2.11.1';
 import {
   listLocalAudios,
   deleteLocalAudio,
@@ -19,11 +19,11 @@ import {
   exportAllLocalAudiosWithData,
   restoreLocalAudioRecord,
   formatBytes,
-} from './local-audio-store.js';
-import { foldTraditionalToSimplified } from './zh-fold.js';
-import { SpotWaveAudioEngine } from './audio-engine.js';
+} from './local-audio-store.js?v=2.11.1';
+import { foldTraditionalToSimplified } from './zh-fold.js?v=2.11.1';
+import { SpotWaveAudioEngine } from './audio-engine.js?v=2.11.1';
 
-const APP_VERSION = 'v2.11.0';
+const APP_VERSION = 'v2.11.1';
 const FAVORITES_PLAYLIST_ID = 'local_favorites';
 const PLAYLISTS_STORAGE_KEY = 'spotwave_playlists_v1';
 const ACTIVE_PLAYLIST_KEY = 'spotwave_active_playlist_v1';
