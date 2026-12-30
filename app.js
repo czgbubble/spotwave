@@ -23,7 +23,7 @@ import {
 import { foldTraditionalToSimplified } from './zh-fold.js';
 import { SpotWaveAudioEngine } from './audio-engine.js';
 
-const APP_VERSION = 'v2.8.0';
+const APP_VERSION = 'v2.8.1';
 const FAVORITES_PLAYLIST_ID = 'local_favorites';
 const PLAYLISTS_STORAGE_KEY = 'spotwave_playlists_v1';
 const ACTIVE_PLAYLIST_KEY = 'spotwave_active_playlist_v1';
@@ -185,6 +185,16 @@ const els = {
   sleepModal: document.getElementById('sleep-modal'),
   sleepOptions: document.getElementById('sleep-options'),
 
+  confirmModal: document.getElementById('confirm-modal'),
+  confirmModalTitle: document.getElementById('confirm-modal-title'),
+  confirmModalMessage: document.getElementById('confirm-modal-message'),
+  confirmCheckboxRow: document.getElementById('confirm-checkbox-row'),
+  confirmCheckbox: document.getElementById('confirm-checkbox'),
+  confirmCheckboxLabel: document.getElementById('confirm-checkbox-label'),
+  confirmCancelBtn: document.getElementById('btn-confirm-cancel'),
+  confirmCloseBtn: document.getElementById('btn-confirm-close'),
+  confirmOkBtn: document.getElementById('btn-confirm-ok'),
+
   toast: document.getElementById('toast'),
 };
 
@@ -234,6 +244,61 @@ function showToast(msg, duration = 2600) {
   els.toast.classList.remove('hidden');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => els.toast.classList.add('hidden'), duration);
+}
+
+let activeConfirmResolver = null;
+function settleConfirm(confirmed) {
+  const checked = Boolean(els.confirmCheckbox?.checked && !els.confirmCheckboxRow?.classList.contains('hidden'));
+  els.confirmModal?.classList.add('hidden');
+  if (els.confirmCheckboxRow) els.confirmCheckboxRow.classList.add('hidden');
+  if (els.confirmCheckbox) els.confirmCheckbox.checked = false;
+  const fn = activeConfirmResolver;
+  activeConfirmResolver = null;
+  if (typeof fn === 'function') {
+    fn({ confirmed: Boolean(confirmed), checked });
+  }
+}
+
+function askConfirmWithOption({
+  title = '确认删除',
+  message = '确定要执行此操作吗？',
+  confirmText = '确认删除',
+  cancelText = '取消',
+  checkboxLabel = '',
+  defaultChecked = false,
+} = {}) {
+  if (!els.confirmModal) {
+    const ok = window.confirm(message);
+    return Promise.resolve({ confirmed: ok, checked: ok && Boolean(defaultChecked) });
+  }
+  if (activeConfirmResolver) {
+    settleConfirm(false);
+  }
+  if (els.confirmModalTitle) els.confirmModalTitle.textContent = title;
+  if (els.confirmModalMessage) els.confirmModalMessage.textContent = message;
+  if (els.confirmOkBtn) els.confirmOkBtn.textContent = confirmText;
+  if (els.confirmCancelBtn) els.confirmCancelBtn.textContent = cancelText;
+
+  if (els.confirmCheckboxRow && els.confirmCheckbox && els.confirmCheckboxLabel) {
+    if (checkboxLabel) {
+      els.confirmCheckboxLabel.textContent = checkboxLabel;
+      els.confirmCheckbox.checked = Boolean(defaultChecked);
+      els.confirmCheckboxRow.classList.remove('hidden');
+    } else {
+      els.confirmCheckbox.checked = false;
+      els.confirmCheckboxRow.classList.add('hidden');
+    }
+  }
+
+  els.confirmModal.classList.remove('hidden');
+  return new Promise((resolve) => {
+    activeConfirmResolver = resolve;
+  });
+}
+
+async function askConfirm(options = {}) {
+  const { confirmed } = await askConfirmWithOption(options);
+  return confirmed;
 }
 
 function setImportLoading(loading) {
@@ -923,9 +988,33 @@ function renderTrackList(pl) {
       openSourceModalForTrack(track, origIdx);
     });
 
-    row.querySelector('.track-del-btn').addEventListener('click', (e) => {
+    row.querySelector('.track-del-btn').addEventListener('click', async (e) => {
       e.stopPropagation();
-      removeTrackFromPlaylist(pl, origIdx);
+      const label = track.artist ? `《${track.title}》（${track.artist}）` : `《${track.title}》`;
+      const localPin = engine.getPinnedCandidate(track);
+      const isLocalBound = Boolean(localPin?.source === 'local-file');
+      const localFileDetail = isLocalBound
+        ? [localPin.fileName || '', localPin.size ? formatBytes(localPin.size) : ''].filter(Boolean).join(' · ')
+        : '';
+
+      const { confirmed, checked: alsoDeleteLocal } = await askConfirmWithOption({
+        title: '从歌单移除歌曲',
+        message: `确定要从「${pl.name}」移除 ${label} 吗？仅影响本地列表，不会修改 Spotify 原歌单。`,
+        confirmText: '确认移除',
+        checkboxLabel: isLocalBound
+          ? `同时删除已导入的本地音频文件${localFileDetail ? `（${localFileDetail}）` : ''}释放空间`
+          : '',
+        defaultChecked: false,
+      });
+      if (!confirmed) return;
+
+      if (isLocalBound && alsoDeleteLocal) {
+        await engine.deleteLocalBindingForTrack(track);
+        removeTrackFromPlaylist(pl, origIdx);
+        showToast(`已移除《${track.title}》并删除本地音频文件`, 3000);
+      } else {
+        removeTrackFromPlaylist(pl, origIdx);
+      }
     });
 
     frag.appendChild(row);
@@ -1163,6 +1252,12 @@ async function searchSourcesForModal(sourceId, allCandidates) {
       searchSourcesForModal(sourceId, allCandidates);
     });
     pinBar.querySelector('[data-pin-action="delete-local"]')?.addEventListener('click', async () => {
+      const ok = await askConfirm({
+        title: '删除本地音频文件',
+        message: `确定要删除《${ctx.track.title}》绑定的本地音频文件吗？删除后将恢复自动在线匹配。`,
+        confirmText: '确认删除',
+      });
+      if (!ok) return;
       await engine.deleteLocalBindingForTrack(ctx.track);
       showToast('已删除该歌曲的本地音频文件');
       searchSourcesForModal(sourceId, allCandidates);
@@ -1371,15 +1466,55 @@ function bindUIEvents() {
     if (pl?.sourceUrl) handleImport(pl.sourceUrl);
   });
 
-  els.deletePlaylistBtn.addEventListener('click', () => {
+  els.deletePlaylistBtn.addEventListener('click', async () => {
     const pl = getActivePlaylist();
     if (!pl) return;
+
+    // Collect local audio bindings referenced by this playlist
+    const localTracks = [];
+    let localBytes = 0;
+    const seenKeys = new Set();
+    for (const tr of pl.tracks || []) {
+      const pin = engine.getPinnedCandidate(tr);
+      if (pin?.source === 'local-file') {
+        const k = tr.id || `${tr.title}::${tr.artist}`;
+        if (!seenKeys.has(k)) {
+          seenKeys.add(k);
+          localTracks.push(tr);
+          localBytes += Number(pin.size || 0);
+        }
+      }
+    }
+
+    const checkboxLabel = localTracks.length
+      ? `同时删除该歌单关联的 ${localTracks.length} 首本地音频文件${localBytes > 0 ? `（共 ${formatBytes(localBytes)}）` : ''}`
+      : '';
+
+    const { confirmed, checked: alsoDeleteLocal } = await askConfirmWithOption({
+      title: '删除本地歌单',
+      message: `确定要从本地移除歌单「${pl.name}」（共 ${pl.tracks.length} 首）吗？仅影响本浏览器，不会影响 Spotify 原歌单。`,
+      confirmText: '确认删除',
+      checkboxLabel,
+      defaultChecked: false,
+    });
+    if (!confirmed) return;
+
+    if (alsoDeleteLocal && localTracks.length) {
+      for (const tr of localTracks) {
+        await engine.deleteLocalBindingForTrack(tr);
+      }
+    }
+
     state.playlists = state.playlists.filter((p) => p.id !== pl.id);
     state.activePlaylistId = state.playlists[0]?.id || '';
     savePlaylists();
     renderSavedPlaylists();
     renderActivePlaylist();
-    showToast('已从本地移除歌单');
+    showToast(
+      alsoDeleteLocal && localTracks.length
+        ? `已移除歌单并删除 ${localTracks.length} 首本地音频`
+        : '已从本地移除歌单'
+    );
   });
 
   const handleFilterChange = (e) => {
@@ -1639,6 +1774,12 @@ function bindUIEvents() {
         <button class="track-switch-btn danger" type="button">删除</button>
       `;
       row.querySelector('button').addEventListener('click', async () => {
+        const ok = await askConfirm({
+          title: '删除本地音频',
+          message: `确定要删除《${item.title}》（${item.fileName} · ${formatBytes(item.size)}）吗？删除后该歌曲会恢复自动在线匹配。`,
+          confirmText: '确认删除',
+        });
+        if (!ok) return;
         await deleteLocalAudio(item.trackKey);
         engine.unpinTrackKey(item.trackKey);
         await renderLocalAudioLibrary();
@@ -1651,6 +1792,14 @@ function bindUIEvents() {
   if (els.clearLocalAudiosBtn) {
     els.clearLocalAudiosBtn.addEventListener('click', async () => {
       const items = await listLocalAudios();
+      if (!items.length) return;
+      const totalBytes = items.reduce((sum, it) => sum + (it.size || 0), 0);
+      const ok = await askConfirm({
+        title: '清空所有本地音频',
+        message: `确定要删除全部 ${items.length} 首本地音频（共 ${formatBytes(totalBytes)}）吗？此操作无法撤销，但不会删除你的歌单列表。`,
+        confirmText: '确认清空',
+      });
+      if (!ok) return;
       await clearAllLocalAudios();
       for (const it of items) {
         engine.unpinTrackKey(it.trackKey);
@@ -2214,6 +2363,22 @@ function bindUIEvents() {
     });
   }
 
+  // Confirmation modal handlers
+  if (els.confirmOkBtn) {
+    els.confirmOkBtn.addEventListener('click', () => settleConfirm(true));
+  }
+  if (els.confirmCancelBtn) {
+    els.confirmCancelBtn.addEventListener('click', () => settleConfirm(false));
+  }
+  if (els.confirmCloseBtn) {
+    els.confirmCloseBtn.addEventListener('click', () => settleConfirm(false));
+  }
+  if (els.confirmModal) {
+    els.confirmModal.addEventListener('click', (e) => {
+      if (e.target === els.confirmModal) settleConfirm(false);
+    });
+  }
+
   // Generic modal close handlers
   document.querySelectorAll('[data-close-modal]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -2222,6 +2387,7 @@ function bindUIEvents() {
   });
 
   document.querySelectorAll('.modal-backdrop').forEach((backdrop) => {
+    if (backdrop.id === 'confirm-modal') return;
     backdrop.addEventListener('click', (e) => {
       if (e.target === backdrop) backdrop.classList.add('hidden');
     });
@@ -2229,6 +2395,10 @@ function bindUIEvents() {
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      if (els.confirmModal && !els.confirmModal.classList.contains('hidden')) {
+        settleConfirm(false);
+        return;
+      }
       document.querySelectorAll('.modal-backdrop').forEach((m) => m.classList.add('hidden'));
       els.playerSheet.classList.add('hidden');
       document.body.style.overflow = '';
