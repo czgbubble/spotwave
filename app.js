@@ -23,7 +23,7 @@ import {
 import { foldTraditionalToSimplified } from './zh-fold.js';
 import { SpotWaveAudioEngine } from './audio-engine.js';
 
-const APP_VERSION = 'v2.10.0';
+const APP_VERSION = 'v2.11.0';
 const FAVORITES_PLAYLIST_ID = 'local_favorites';
 const PLAYLISTS_STORAGE_KEY = 'spotwave_playlists_v1';
 const ACTIVE_PLAYLIST_KEY = 'spotwave_active_playlist_v1';
@@ -2268,14 +2268,16 @@ function bindUIEvents() {
     }
 
     if (els.searchFilterStats) {
+      const appleHits = allTracks.filter((tr) => tr.catalog === 'apple').length;
+      const srcNote = appleHits > 0 ? 'Apple 原曲目录' : '仅网易云';
       if (autoRelaxed) {
-        els.searchFilterStats.textContent = `未找到明确原曲，已显示全部 ${allTracks.length} 首`;
+        els.searchFilterStats.textContent = `未找到明确原曲，已显示全部 ${allTracks.length} 首 · ${srcNote}`;
       } else if (state.searchOriginalOnly && hiddenCount > 0) {
-        els.searchFilterStats.textContent = `已隐藏 ${hiddenCount} 首翻唱/Live`;
+        els.searchFilterStats.textContent = `已隐藏 ${hiddenCount} 首翻唱/Live · ${srcNote}`;
       } else if (!state.searchOriginalOnly && hiddenCount > 0) {
-        els.searchFilterStats.textContent = `共 ${allTracks.length} 首（含 ${hiddenCount} 首翻唱/Live）`;
+        els.searchFilterStats.textContent = `共 ${allTracks.length} 首（含 ${hiddenCount} 首翻唱/Live）· ${srcNote}`;
       } else {
-        els.searchFilterStats.textContent = `共 ${displayTracks.length} 首结果`;
+        els.searchFilterStats.textContent = `共 ${displayTracks.length} 首 · ${srcNote}`;
       }
     }
 

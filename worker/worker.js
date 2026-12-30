@@ -52,7 +52,7 @@ export default {
           {
             ok: true,
             service: 'spotwave-worker',
-            version: '2.5.0',
+            version: '2.6.0',
             whitelist: Array.from(ALLOWED_ORIGINS),
             sources: ['netease', 'kuwo', 'kugou', 'jiosaavn', 'soundcloud', 'audius'],
             features: ['spotify-embed', 'resolve-6-sources', 'discover-trending', 'recommend-personal', 'track-search', 'original-first-search', 'zh-st-folding'],
@@ -94,11 +94,15 @@ export default {
       if (path === '/api/search') {
         const q = (url.searchParams.get('q') || '').trim();
         const limit = Math.min(30, Math.max(5, Number(url.searchParams.get('limit') || 20)));
+        const includeItunes = url.searchParams.get('itunes') !== '0';
         if (!q) {
           return jsonResponse({ error: '请输入要搜索的歌名或歌手 (q)' }, 400, cors);
         }
-        const data = await searchTracksCatalog(q, limit);
-        return jsonResponse(data, 200, { ...cors, 'Cache-Control': 'public, max-age=120' });
+        const data = await searchTracksCatalog(q, limit, { includeItunes });
+        const cacheHeader = includeItunes && data.appleCount === 0
+          ? 'no-store'
+          : 'public, max-age=60';
+        return jsonResponse(data, 200, { ...cors, 'Cache-Control': cacheHeader });
       }
 
       if (path === '/api/discover') {
@@ -2074,7 +2078,7 @@ async function fetchNeteaseCatalog(query, limit = 16) {
   }
 }
 
-async function searchTracksCatalog(query, limit = 24) {
+async function searchTracksCatalog(query, limit = 24, { includeItunes = true } = {}) {
   const cleanQ = String(query || '').trim();
   const qNorm = normalizeText(cleanQ);
   const qFoldedLower = foldTraditionalToSimplified(cleanQ).toLowerCase();
@@ -2082,14 +2086,17 @@ async function searchTracksCatalog(query, limit = 24) {
   const hasHan = /[\u3400-\u9fff]/.test(cleanQ);
   const hasCjk = hasKana || hasHan;
 
-  const jobs = [fetchNeteaseCatalog(cleanQ, 16), fetchItunesCatalog(cleanQ, 'US', hasCjk ? 10 : 14, 'itunes_us')];
-  if (hasCjk) {
-    jobs.push(fetchItunesCatalog(cleanQ, 'TW', 14, 'itunes_tw'));
-  }
-  if (hasKana) {
-    jobs.push(fetchItunesCatalog(cleanQ, 'JP', 12, 'itunes_jp'));
-  } else if (hasHan) {
-    jobs.push(fetchItunesCatalog(cleanQ, 'JP', 8, 'itunes_jp'));
+  const jobs = [fetchNeteaseCatalog(cleanQ, 16)];
+  if (includeItunes) {
+    // Only hit the single best regional storefront from Cloudflare's shared IP
+    // to minimize Apple iTunes rate limiting (browser client fetches TW/JP/US directly via CORS).
+    if (hasKana) {
+      jobs.push(fetchItunesCatalog(cleanQ, 'JP', 14, 'itunes_jp'));
+    } else if (hasHan) {
+      jobs.push(fetchItunesCatalog(cleanQ, 'TW', 16, 'itunes_tw'));
+    } else {
+      jobs.push(fetchItunesCatalog(cleanQ, 'US', 16, 'itunes_us'));
+    }
   }
 
   const batches = await Promise.all(jobs);
@@ -2167,6 +2174,7 @@ async function searchTracksCatalog(query, limit = 24) {
   const tracks = [];
   let originalCount = 0;
   let variantCount = 0;
+  let appleCount = 0;
 
   for (const { item } of scored) {
     const key = trackDedupeKey(item.title, item.artist);
@@ -2205,6 +2213,7 @@ async function searchTracksCatalog(query, limit = 24) {
     const isOriginal = !_variantType;
     if (isOriginal) originalCount++;
     else variantCount++;
+    if (_catalog === 'apple') appleCount++;
 
     tracks.push({
       ...cleanTrack,
@@ -2220,6 +2229,7 @@ async function searchTracksCatalog(query, limit = 24) {
     count: tracks.length,
     originalCount,
     variantCount,
+    appleCount,
     tracks,
   };
 }
