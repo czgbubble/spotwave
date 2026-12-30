@@ -10,13 +10,13 @@
  * 4. Automatic candidate fallback on stream expiration/error + built-in Sleep Timer.
  */
 
-import { resolveTrackAudio, fetchTrackArtwork } from './spotify-client.js?v=2.12.0';
+import { resolveTrackAudio, fetchTrackArtwork } from './spotify-client.js?v=2.12.1';
 import {
   saveLocalAudio,
   getLocalAudioPlayback,
   deleteLocalAudio,
   formatBytes,
-} from './local-audio-store.js?v=2.12.0';
+} from './local-audio-store.js?v=2.12.1';
 
 const CACHE_TTL_MS = 25 * 60 * 1000;
 const PINNED_SOURCES_KEY = 'spotwave_pinned_sources_v1';

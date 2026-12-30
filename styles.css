@@ -2193,39 +2193,6 @@ a {
   border-color: var(--accent);
 }
 
-.download-site-form {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 10px;
-}
-
-.download-site-form input {
-  width: 100%;
-  min-width: 0;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-strong);
-  border-radius: 9px;
-  padding: 9px 11px;
-  font-size: 16px;
-  color: var(--text-primary);
-  outline: none;
-}
-
-.download-site-form input:focus {
-  border-color: var(--accent);
-}
-
-.download-site-form input::placeholder {
-  color: var(--text-muted);
-}
-
-.download-site-form .btn-primary {
-  width: 100%;
-  min-height: 38px;
-  font-size: 13px;
-}
-
 .download-site-open-link {
   display: inline-flex;
   align-items: center;
