@@ -2500,6 +2500,152 @@ a {
 }
 
 /* =========================================================================
+ * Playlist Picker Modal (Like -> choose playlist(s))
+ * ========================================================================= */
+
+.picker-modal-backdrop {
+  z-index: 90;
+}
+
+.picker-track-subtitle {
+  margin: 0 0 12px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.picker-new-playlist-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.picker-new-playlist-row input {
+  width: 100%;
+  min-width: 0;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 10px 13px;
+  font-size: 16px;
+  color: var(--text-primary);
+  outline: none;
+}
+
+.picker-new-playlist-row input:focus {
+  border-color: var(--accent);
+}
+
+.picker-new-playlist-row input::placeholder {
+  color: var(--text-muted);
+}
+
+.picker-new-playlist-row .btn-secondary {
+  width: 100%;
+  min-height: 40px;
+  font-size: 13.5px;
+  font-weight: 700;
+  border-radius: 10px;
+}
+
+.picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 46vh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.picker-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  text-align: left;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.1s ease;
+}
+
+.picker-item:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-elevated);
+}
+
+.picker-item:active {
+  transform: scale(0.99);
+}
+
+.picker-item.in-playlist {
+  border-color: rgba(29, 185, 84, 0.45);
+  background: rgba(29, 185, 84, 0.08);
+}
+
+.picker-cover {
+  width: 42px;
+  height: 42px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.picker-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.picker-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.picker-count {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.picker-status {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.picker-item.in-playlist .picker-status {
+  border-color: rgba(29, 185, 84, 0.55);
+  background: rgba(29, 185, 84, 0.2);
+  color: #86efac;
+}
+
+.picker-empty-hint {
+  margin: 8px 0 2px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+/* =========================================================================
  * Confirmation Modal (Stacked above other modals)
  * ========================================================================= */
 

@@ -23,7 +23,7 @@ import {
 import { foldTraditionalToSimplified } from './zh-fold.js';
 import { SpotWaveAudioEngine } from './audio-engine.js';
 
-const APP_VERSION = 'v2.8.1';
+const APP_VERSION = 'v2.9.0';
 const FAVORITES_PLAYLIST_ID = 'local_favorites';
 const PLAYLISTS_STORAGE_KEY = 'spotwave_playlists_v1';
 const ACTIVE_PLAYLIST_KEY = 'spotwave_active_playlist_v1';
@@ -45,6 +45,7 @@ const state = {
   currentLyrics: null, // { trackId, synced, lines }
   activeLyricIdx: -1,
   sourceModalTrack: null,
+  pickerTrack: null,
 };
 
 // DOM references
@@ -184,6 +185,12 @@ const els = {
 
   sleepModal: document.getElementById('sleep-modal'),
   sleepOptions: document.getElementById('sleep-options'),
+
+  pickerModal: document.getElementById('playlist-picker-modal'),
+  pickerModalTrack: document.getElementById('picker-modal-track'),
+  pickerNewPlaylistInput: document.getElementById('picker-new-playlist-input'),
+  pickerCreateAddBtn: document.getElementById('btn-picker-create-add'),
+  pickerPlaylistsList: document.getElementById('picker-playlists-list'),
 
   confirmModal: document.getElementById('confirm-modal'),
   confirmModalTitle: document.getElementById('confirm-modal-title'),
@@ -631,8 +638,28 @@ function isTrackLiked(track) {
   return fav.tracks.some((t) => getTrackIdentity(t) === idKey || getTrackTitleArtistKey(t) === taKey);
 }
 
-function toggleTrackLike(track) {
-  if (!track?.title) return false;
+function normalizeTrackForPlaylist(track) {
+  const idKey = getTrackIdentity(track);
+  return {
+    id: track.id || idKey,
+    uri: track.uri || '',
+    title: track.title,
+    artist: track.artist || '',
+    durationMs: Number(track.durationMs || 0),
+    explicit: Boolean(track.explicit),
+    previewUrl: track.previewUrl || null,
+    cover: track.cover || '',
+  };
+}
+
+function isTrackPresentInPlaylist(pl, track) {
+  if (!pl?.tracks?.length || !track) return false;
+  const idKey = getTrackIdentity(track);
+  const taKey = getTrackTitleArtistKey(track);
+  return pl.tracks.some((t) => getTrackIdentity(t) === idKey || getTrackTitleArtistKey(t) === taKey);
+}
+
+function ensureFavoritesPlaylist(cover = '') {
   let fav = getFavoritesPlaylist();
   if (!fav) {
     fav = {
@@ -641,47 +668,130 @@ function toggleTrackLike(track) {
       isGenerated: false,
       name: '❤️ 我喜欢的音乐',
       subtitle: '本地收藏 · 自动参与专属推荐',
-      cover: track.cover || './icons/icon-512.png',
+      cover: cover || './icons/icon-512.png',
       tracks: [],
       importedAt: Date.now(),
     };
     state.playlists.unshift(fav);
   }
+  return fav;
+}
+
+function toggleTrackInPlaylist(pl, track) {
+  if (!pl || !track?.title) return false;
+  if (!Array.isArray(pl.tracks)) pl.tracks = [];
 
   const idKey = getTrackIdentity(track);
   const taKey = getTrackTitleArtistKey(track);
-  const idx = fav.tracks.findIndex((t) => getTrackIdentity(t) === idKey || getTrackTitleArtistKey(t) === taKey);
+  const idx = pl.tracks.findIndex((t) => getTrackIdentity(t) === idKey || getTrackTitleArtistKey(t) === taKey);
 
-  let likedNow = false;
+  let addedNow = false;
   if (idx >= 0) {
-    fav.tracks.splice(idx, 1);
-    likedNow = false;
-    showToast(`已取消收藏《${track.title}》`);
+    pl.tracks.splice(idx, 1);
+    addedNow = false;
+    showToast(`已从「${pl.name}」移除《${track.title}》`);
   } else {
-    fav.tracks.unshift({
-      id: track.id || idKey,
-      uri: track.uri || '',
-      title: track.title,
-      artist: track.artist || '',
-      durationMs: Number(track.durationMs || 0),
-      explicit: Boolean(track.explicit),
-      previewUrl: track.previewUrl || null,
-      cover: track.cover || '',
-    });
-    if ((!fav.cover || fav.cover.endsWith('icon-512.png')) && track.cover) {
-      fav.cover = track.cover;
+    pl.tracks.unshift(normalizeTrackForPlaylist(track));
+    if ((!pl.cover || pl.cover.endsWith('icon-512.png')) && track.cover) {
+      pl.cover = track.cover;
     }
-    likedNow = true;
-    showToast(`已收藏到「❤️ 我喜欢的音乐」`);
+    addedNow = true;
+    showToast(`已加入「${pl.name}」`);
   }
 
   savePlaylists();
-  engine.syncActivePlaylistTracks(fav);
+  engine.syncActivePlaylistTracks(pl);
   renderSavedPlaylists();
   const activePl = getActivePlaylist();
   if (activePl) renderActivePlaylist();
   syncPlayerUI();
-  return likedNow;
+  if (state.pickerTrack) renderPlaylistPicker();
+  return addedNow;
+}
+
+function renderPlaylistPicker() {
+  const track = state.pickerTrack;
+  if (!els.pickerPlaylistsList || !track) return;
+
+  if (els.pickerModalTrack) {
+    els.pickerModalTrack.textContent = track.artist
+      ? `${track.title} — ${track.artist}`
+      : track.title;
+  }
+
+  els.pickerPlaylistsList.innerHTML = '';
+
+  const fav = getFavoritesPlaylist();
+  const otherPlaylists = state.playlists.filter(
+    (p) =>
+      p.id !== FAVORITES_PLAYLIST_ID &&
+      !p.isGenerated &&
+      p.type !== 'trending' &&
+      p.type !== 'personal'
+  );
+
+  const items = [];
+  items.push({
+    playlist: fav,
+    isVirtualFav: !fav,
+    name: fav ? fav.name : '❤️ 我喜欢的音乐',
+    cover: fav?.cover || track.cover || './icons/icon-512.png',
+    countText: fav ? `${fav.tracks.length} 首歌曲` : '0 首 · 点击创建并收藏',
+    inPlaylist: fav ? isTrackPresentInPlaylist(fav, track) : false,
+  });
+
+  for (const pl of otherPlaylists) {
+    items.push({
+      playlist: pl,
+      isVirtualFav: false,
+      name: pl.name,
+      cover: pl.cover || './icons/icon-512.png',
+      countText: `${pl.tracks.length} 首歌曲`,
+      inPlaylist: isTrackPresentInPlaylist(pl, track),
+    });
+  }
+
+  for (const item of items) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `picker-item${item.inPlaylist ? ' in-playlist' : ''}`;
+    btn.setAttribute('aria-pressed', item.inPlaylist ? 'true' : 'false');
+    btn.innerHTML = `
+      <img class="picker-cover" src="${escapeAttr(item.cover)}" alt="" loading="lazy" />
+      <span class="picker-meta">
+        <span class="picker-name">${escapeHtml(item.name)}</span>
+        <span class="picker-count">${escapeHtml(item.countText)}</span>
+      </span>
+      <span class="picker-status">${item.inPlaylist ? '已加入 ✓' : '+ 加入'}</span>
+    `;
+    btn.addEventListener('click', () => {
+      const target = item.isVirtualFav ? ensureFavoritesPlaylist(track.cover) : item.playlist;
+      toggleTrackInPlaylist(target, track);
+    });
+    els.pickerPlaylistsList.appendChild(btn);
+  }
+
+  if (otherPlaylists.length === 0) {
+    const hint = document.createElement('p');
+    hint.className = 'picker-empty-hint';
+    hint.textContent = '上方输入名称即可新建歌单并直接加入这首歌';
+    els.pickerPlaylistsList.appendChild(hint);
+  }
+}
+
+function openPlaylistPicker(track) {
+  if (!track?.title || !els.pickerModal) return;
+  state.pickerTrack = normalizeTrackForPlaylist(track);
+  if (els.pickerNewPlaylistInput) {
+    els.pickerNewPlaylistInput.value = '';
+  }
+  renderPlaylistPicker();
+  els.pickerModal.classList.remove('hidden');
+}
+
+function closePlaylistPicker() {
+  if (els.pickerModal) els.pickerModal.classList.add('hidden');
+  state.pickerTrack = null;
 }
 
 function removeTrackFromPlaylist(pl, origIdx) {
@@ -949,7 +1059,7 @@ function renderTrackList(pl) {
       </div>
       <div class="track-right">
         <span class="track-duration">${formatTime((track.durationMs || 0) / 1000)}</span>
-        <button class="track-like-btn${liked ? ' liked' : ''}" type="button" aria-label="${liked ? '取消收藏' : '收藏到我喜欢的音乐'}" title="${liked ? '取消收藏' : '收藏'}">
+        <button class="track-like-btn${liked ? ' liked' : ''}" type="button" aria-label="${liked ? '已收藏，点此管理歌单' : '喜欢并添加到歌单'}" title="${liked ? '已收藏，管理歌单' : '添加到歌单'}">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
           </svg>
@@ -977,7 +1087,7 @@ function renderTrackList(pl) {
 
     row.querySelector('.track-like-btn').addEventListener('click', (e) => {
       e.stopPropagation();
-      toggleTrackLike(track);
+      openPlaylistPicker(track);
     });
 
     row.querySelector('.track-switch-btn').addEventListener('click', (e) => {
@@ -1077,7 +1187,8 @@ function syncPlayerUI() {
   if (els.sheetLikeBtn) {
     const liked = isTrackLiked(track);
     els.sheetLikeBtn.classList.toggle('liked', liked);
-    els.sheetLikeBtn.setAttribute('aria-label', liked ? '取消收藏' : '收藏到我喜欢的音乐');
+    els.sheetLikeBtn.setAttribute('aria-label', liked ? '已收藏，点此管理歌单' : '喜欢并添加到歌单');
+    els.sheetLikeBtn.setAttribute('title', liked ? '已收藏，管理歌单' : '添加到歌单');
   }
 
   els.sheetIconPlay.classList.toggle('hidden', playing || resolving);
@@ -1938,7 +2049,7 @@ function bindUIEvents() {
 
   if (els.sheetLikeBtn) {
     els.sheetLikeBtn.addEventListener('click', () => {
-      if (engine.currentTrack) toggleTrackLike(engine.currentTrack);
+      if (engine.currentTrack) openPlaylistPicker(engine.currentTrack);
     });
   }
 
@@ -2363,6 +2474,49 @@ function bindUIEvents() {
     });
   }
 
+  // Playlist picker modal handlers (Like -> choose playlist(s))
+  const handlePickerCreateAndAdd = () => {
+    const track = state.pickerTrack;
+    if (!track) return;
+    const name = String(els.pickerNewPlaylistInput?.value || '').trim();
+    if (!name) {
+      showToast('请输入新歌单名称');
+      els.pickerNewPlaylistInput?.focus();
+      return;
+    }
+    const newPl = {
+      id: `local_${Date.now().toString(36)}`,
+      type: 'local',
+      isGenerated: false,
+      name,
+      subtitle: '本地自建歌单',
+      cover: track.cover || './icons/icon-512.png',
+      tracks: [normalizeTrackForPlaylist(track)],
+      importedAt: Date.now(),
+    };
+    state.playlists.unshift(newPl);
+    savePlaylists();
+    renderSavedPlaylists();
+    const activePl = getActivePlaylist();
+    if (activePl) renderActivePlaylist();
+    syncPlayerUI();
+    if (els.pickerNewPlaylistInput) els.pickerNewPlaylistInput.value = '';
+    renderPlaylistPicker();
+    showToast(`已新建「${name}」并加入《${track.title}》`);
+  };
+
+  if (els.pickerCreateAddBtn) {
+    els.pickerCreateAddBtn.addEventListener('click', handlePickerCreateAndAdd);
+  }
+  if (els.pickerNewPlaylistInput) {
+    els.pickerNewPlaylistInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        handlePickerCreateAndAdd();
+      }
+    });
+  }
+
   // Confirmation modal handlers
   if (els.confirmOkBtn) {
     els.confirmOkBtn.addEventListener('click', () => settleConfirm(true));
@@ -2382,14 +2536,24 @@ function bindUIEvents() {
   // Generic modal close handlers
   document.querySelectorAll('[data-close-modal]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      document.getElementById(btn.dataset.closeModal)?.classList.add('hidden');
+      if (btn.dataset.closeModal === 'playlist-picker-modal') {
+        closePlaylistPicker();
+      } else {
+        document.getElementById(btn.dataset.closeModal)?.classList.add('hidden');
+      }
     });
   });
 
   document.querySelectorAll('.modal-backdrop').forEach((backdrop) => {
     if (backdrop.id === 'confirm-modal') return;
     backdrop.addEventListener('click', (e) => {
-      if (e.target === backdrop) backdrop.classList.add('hidden');
+      if (e.target === backdrop) {
+        if (backdrop.id === 'playlist-picker-modal') {
+          closePlaylistPicker();
+        } else {
+          backdrop.classList.add('hidden');
+        }
+      }
     });
   });
 
@@ -2397,6 +2561,10 @@ function bindUIEvents() {
     if (e.key === 'Escape') {
       if (els.confirmModal && !els.confirmModal.classList.contains('hidden')) {
         settleConfirm(false);
+        return;
+      }
+      if (els.pickerModal && !els.pickerModal.classList.contains('hidden')) {
+        closePlaylistPicker();
         return;
       }
       document.querySelectorAll('.modal-backdrop').forEach((m) => m.classList.add('hidden'));
